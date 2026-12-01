@@ -55,3 +55,5 @@ Desktop 两端必须使用兼容的 Harness carrier。`0.4.28` 会在 Host 暴�
 
 `0.6.0` 不改线协议：修复原生工作区文件读取越界，串行化首次身份创建，Codex 在 Thread 终态时释放 writer lease，并让 Windows Codex 发现按新到旧尝试所有已安装 build。Remote 弹窗改为 body portal，避免新版 DSH 移动端侧栏的 transform 限制其布局；卡片入口文案改为 **Codex设置**。协议和端点集合不变。
 
+`0.6.1` 不改线协议：已过期的 Server 凭据按未授权处理，不再因为凭据文件存在就视为“已登录”；长期离线的设备可以通过已登录的 DSH DeepSeek 会话重新授权，而不是一直停在登录界面。上面的内容仍然适用。
+

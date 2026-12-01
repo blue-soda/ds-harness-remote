@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 - 2026-12-01
+
+- A long-offline Remote device now re-authorizes instead of staying stuck on "正在登录…". `hasStoredAuthorization()` previously returned true whenever `server-credentials.json` existed, even after its refresh token had expired; reconciliation therefore believed the device was still authorized and never started a new sign-in. It now requires `refreshTokenExpiresAt > Date.now()`, so an expired credential is treated as absent and DSH's DeepSeek session can authorize the device again.
+- The Remote exit link remains hidden after the final fallback (shipped in 0.6.0), and the mobile portal/alignment fixes remain current.
+- No wire-format change. Upgrade: `dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.1`.
+
 ## 0.6.0 - 2026-11-12
 
 - Native workspace reads are now proven inside the Session workspace before they reach DSH. The Remote bridge rejects client-controlled absolute paths, `..` traversal, symlinked ancestors and symlinked targets, re-checks the canonical target with `realpath`, caps `workspaceFiles/readAll` at 4 MiB and rewrites the locator to a workspace-relative path. `workspaceFiles/list` is guarded the same way. This closes the class of Host file reads that could escape the workspace through a native `workspaceFiles/*` call; a Session whose cwd no longer exists keeps the old Host error path instead of being misclassified.

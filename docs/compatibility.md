@@ -59,3 +59,5 @@ after either upstream is upgraded are recorded in
 
 `0.6.0` changes no wire format. It closes native workspace-file reads that could escape the Session workspace, serializes first-use identity creation, releases Codex writer leases on terminal Thread status, and tries every Windows Codex desktop build newest-first. The Remote dialog now renders through a body portal so the new DSH mobile sidebar's transform cannot constrain it; the card's Codex entry is renamed to **Codex Settings**. The protocol and endpoint set are unchanged.
 
+`0.6.1` changes no wire format: an expired stored Server credential is treated as unauthorized instead of "already signed in", so a long-offline device can re-authorize through the logged-in DSH DeepSeek session rather than remaining stuck on the sign-in screen. Everything above still applies.
+

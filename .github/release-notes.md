@@ -1,5 +1,6 @@
 ## English
 
+- **Expired Remote credentials re-authorize instead of spinning.** A long-offline device whose refresh token had expired was still counted as authorized because `server-credentials.json` existed, so reconciliation never started a new sign-in. Expired credentials are now treated as absent, letting the logged-in DSH DeepSeek session authorize the device again.
 - **Native workspace reads stay inside the workspace.** The Remote bridge rejects `..`, client absolute paths, symlinked ancestors and symlinked targets, re-checks the canonical target, caps `readAll` at 4 MiB, and rewrites the locator to a workspace-relative path. Reports that native file endpoints could read outside the workspace no longer apply to this bridge.
 - **Concurrent first-use identity creation is serialized.** An exclusive identity lock stops two DSH starts from generating different key pairs and leaving a mismatched device identity; stale locks are reclaimed after a minute.
 - **Codex writer leases are released on terminal Thread status.** A failed or interrupted turn that only reports `thread/status/changed` no longer leaves the next Prompt reporting the Thread as occupied; approvals from that Thread are declined too. Genuine active-writer conflicts with the Host Codex app are still authoritative.
@@ -26,6 +27,7 @@
 
 ## 中文
 
+- **过期的 Remote 凭据会重新授权，而不是一直转圈。** 长期离线的设备 refresh token 过期后，之前只要 `server-credentials.json` 存在就仍被算作已授权，reconcile 因此不会重新登录。现在过期凭据按未授权处理，已登录的 DSH DeepSeek 会话可以重新授权设备。
 - **原生工作区文件读取不再越界。** Remote bridge 在派发前拒绝客户端绝对路径、`..`、符号链接祖先和符号链接目标，重新校验 canonical target，把 `readAll` 限制在 4 MiB，并把 locator 改写为工作区相对路径；原生文件端点读到工作区外的问题不再适用于这个 bridge。
 - **首次身份创建已串行化。** 排他身份锁阻止两个 DSH 启动各自生成不同密钥对、留下公私钥不匹配的设备身份；崩溃遗留锁一分钟后再回收。
 - **Codex 在 Thread 终态时释放 writer lease。** 只发 `thread/status/changed` 的失败/中断 turn 不再让下一次 Prompt 报“会话被占用”，该 Thread 的审批也会被拒绝；Host Codex 应用真的持有 active writer 时仍然以 Codex 为准。
@@ -50,4 +52,4 @@
 - **健康的 Host 不会再被卡成“离线”。** 以前所有 Server 控制帧（包括心跳）都在同一个串行队列里，而 socket 关闭时又无期限地等这个队列。只要有一个慢处理器，心跳就会被饿到 Server 判定设备离线，随后连本该恢复的重连也被卡住，只能重启进程才能好。现在心跳立即在队列外应答，关闭路径最多等 5 秒就继续重连。
 - **0.5.1**–**0.5.9** 的全部内容同样包含在本版：Codex Session id 恢复为 `codex:<threadId>`、跟随 DSH 的登录、Codex 默认关闭、凭据刷新锁回收、对 dsh 0.2.1-rc.2 / 0.2.2-rc.1 的网关兼容，以及待命/重连修复。
 
-[Full changelog / 完整改动](https://github.com/blue-soda/ds-harness-remote/compare/v0.5.9...v0.6.0) · [Installation / 安装说明](https://github.com/blue-soda/ds-harness-remote/blob/v0.6.0/README.md)
+[Full changelog / 完整改动](https://github.com/blue-soda/ds-harness-remote/compare/v0.6.0...v0.6.1) · [Installation / 安装说明](https://github.com/blue-soda/ds-harness-remote/blob/v0.6.1/README.md)
