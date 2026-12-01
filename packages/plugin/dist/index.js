@@ -13581,7 +13581,8 @@ var HostServerApi = class {
   /** Check the persisted device credential without issuing or refreshing one. */
   async hasStoredAuthorization() {
     const identity = this.requireIdentity();
-    return await this.store.load(this.baseUrl, identity.deviceId) !== void 0;
+    const stored = await this.store.load(this.baseUrl, identity.deviceId);
+    return stored !== void 0 && stored.refreshTokenExpiresAt > Date.now();
   }
   /**
    * Drop the in-memory credential cache so the next request reads what is on disk.

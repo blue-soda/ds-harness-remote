@@ -110,7 +110,11 @@ export class HostServerApi {
   /** Check the persisted device credential without issuing or refreshing one. */
   async hasStoredAuthorization(): Promise<boolean> {
     const identity = this.requireIdentity()
-    return await this.store.load(this.baseUrl, identity.deviceId) !== undefined
+    const stored = await this.store.load(this.baseUrl, identity.deviceId)
+    // An expired refresh token cannot re-authorize this device. Treat it as
+    // absent so the DeepSeek reconcile path can sign in again instead of
+    // reporting "authorized" and leaving the panel spinning on "signing in".
+    return stored !== undefined && stored.refreshTokenExpiresAt > Date.now()
   }
 
   /**
