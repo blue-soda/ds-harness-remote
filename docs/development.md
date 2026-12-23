@@ -33,13 +33,13 @@ docs/           文档区（本文件、协议、设计、排查记录等）
 
 ## 2. 环境与依赖
 
-- Node.js **22+**（本机用 24 也可）、**pnpm 9.15.4**
+- 插件工作区使用 Node.js **24.22.3** 和 **pnpm 9.15.4**。官方 DSH 0.3.0-rc.5 源码仓库使用 **pnpm 11.28.5**。
 - Android 开发另需 Android Studio、Android SDK、JDK
 - Windows 安装脚本会把独立 Node/pnpm/DSH 放到 `%LOCALAPPDATA%\dsh-remote`（`DSH_INSTALL_DIR` 可覆盖）
 
 ```bash
-pnpm install
-pnpm --filter './packages/**' -r build     # 先构建共享包，resh clone 也能解析 dist 类型
+pnpm install --frozen-lockfile
+pnpm --filter './packages/**' -r build     # 先构建共享包，首次检出后 也能解析 dist 类型
 ```
 
 ## 3. 构建
@@ -48,8 +48,7 @@ pnpm --filter './packages/**' -r build     # 先构建共享包，resh clone 也
 pnpm -r build                              # 全仓
 pnpm -r check                              # 类型检查（不产出）
 NODE_ENV=production pnpm -r build          # 发布用构建
-pnpm --filter @blue-soda/dsh-remote build  # 只构建插件（产出 packages/plugin/dist）
-pnpm --filter @blue-soda/dsh-remote build --watch
+pnpm --dir packages/plugin build  # 只构建插件（产出 packages/plugin/dist）
 pnpm --filter @dsh-remote/server build     # Server（tsc + Web 资源）
 ```
 
@@ -59,16 +58,35 @@ pnpm --filter @dsh-remote/server build     # Server（tsc + Web 资源）
 
 ```bash
 pnpm -r test                               # 全仓单元/集成测试
-npx vitest run --root packages/plugin      # 只跑插件（当前 47 文件 / 407 用例）
+pnpm --dir packages/plugin test            # 只跑插件
 pnpm --filter @dsh-remote/server test
 node scripts/verify-dsh-plugin.mjs         # 校验插件清单、版本号五处一致、bundle 边界
 node packages/plugin/scripts/verify-version-sync.mjs
 ```
 
-已知环境相关抖动：`tests/werift-rtc.test.ts` 的 `lan`/`p2p` 断言取决于本机网卡与防火墙；
-以连跑两次结果一致为准，不要当成产品缺陷。
+### 双实例测试
 
-### 端到端矩阵（`scripts/remote-e2e.mts`）
+`scripts/dsh-local-smoke.mjs` 使用官方 DSH CLI、Web 测试 overlay、本仓库的 Server 和已打包的插件。两个 Web 实例和 Server 只监听回环地址，使用端口 63731、63721 和 63701。每次运行在指定根目录下新建独立的 `smoke-*/host`、`smoke-*/client` 和 Server 数据文件。首次安装可能需要访问包仓库。测试使用临时本地账号，无需真实账号或模型密钥。
+
+先按前文构建全仓。将 `DSH_CHECKOUT` 指向官方 `dsh-v0.3.0-rc.5` 检出目录，准备好对应版本的运行依赖与编译后的 `apps/cli/lib/bin.js`。使用官方已发布的同版依赖时，可以从本仓库调用 TypeScript 编译上游 CLI。
+
+```bash
+export DSH_CHECKOUT="$HOME/Workspace/deepseek-harness"
+export DSH_REMOTE_TEST_ROOT="$HOME/Workspace/tmp/test-dsh-home"
+tsc="$PWD/node_modules/.bin/tsc"
+(cd "$DSH_CHECKOUT" && "$tsc" apps/cli/src/bin.ts --target ESNext --module nodenext \
+  --moduleResolution nodenext --rewriteRelativeImportExtensions --skipLibCheck \
+  --outDir apps/cli/lib --rootDir apps/cli/src)
+mkdir -p artifacts/release
+pnpm --dir packages/plugin pack --pack-destination "$PWD/artifacts/release"
+archive="artifacts/release/blue-soda-dsh-remote-$(node -p "require('./packages/plugin/package.json').version").tgz"
+node scripts/dsh-local-smoke.mjs "$archive"
+node scripts/dsh-local-smoke.mjs "$archive" --auto
+```
+
+默认强制 Relay，`--auto` 使用自动选路，以输出的实际传输方式为准。设置 `DSH_SMOKE_PLAYWRIGHT` 为已安装 Playwright 的 `index.mjs` 绝对路径并准备 Chromium，还会在浏览器中关闭首次启动提示，检查状态流、侧栏登录入口和插件详情页设置并保存截图。浏览器还会模拟 DSH 仍有会话但 Remote 授权失败、设备列表为空的情况，确认登录按钮可以重试。两端分别通过本地控制接口选择对方，然后通过原生 API 创建会话、读取事件和测试文件并切回本地。运行后进程关闭，测试目录保留，其中包含临时设备凭据，请勿上传。
+
+### Windows 端到端矩阵（`scripts/remote-e2e.mts`）
 
 起一台 headless Host 与一台 headless Client，通过插件自己的 loopback 控制协议拨动开关，断言客户端状态机与日志。
 **不覆盖界面渲染**（顶部文案、页面重载时机仍需人工确认）。
@@ -143,26 +161,9 @@ node apps/server/dist/main.js          # 或 systemd 服务 / Docker Compose
 
 ## 6. 发布
 
-见[release.md](release.md)。三条硬规则：`break-hard-links.mjs` → `cd packages/plugin && npm publish --access public` →
-2FA 需要 OTP。版本号**五处**必须一致（根与包的 `package.json`、两个 `dsh-plugin.json`、`src/version.ts`）。
+[发版清单](release.md) 说明版本同步、打包、复测和手动推送标签的影响。构建与测试记录按版本查看[验证历史](validation-history.md)与[兼容性说明](compatibility.zh.md)。
 
-## 7. 当前验证基线（2026-10-30）
-
-- `pnpm -r check`、`node scripts/verify-dsh-plugin.mjs` 通过；`git diff --check` 干净
-- 插件单测 **456 通过 / 49 文件**；Protocol 234/7、Server 50/5、Android 307、WebRTC 62、Client Core 41、VS Code 13、Browser 1、Crypto 7
-
-发版前统一跑：
-
-```powershell
-pwsh -File scripts/release-preflight.ps1
-```
-
-它会依次执行插件构建、全量单测、DSH bundle 契约校验、发布文件硬链接断开，以及 `remote-e2e.mts --fast`（不含 slow matrix）。e2e 使用已授权的 `DSH_REMOTE_E2E_HOST` / `DSH_REMOTE_E2E_CLIENT` home；脚本本身不包含账号、密码或 token。
-- 端到端矩阵 **22 场景 / 141 断言全绿**（`scripts/remote-e2e.mts`，1071 秒，含 `slow` 场景）
-- 已知环境相关抖动：`tests/werift-rtc.test.ts`（网卡/防火墙），以连跑两次一致为准
-- 历史记录（当时的构建与实机结论）见[验证历史](validation-history.md)
-
-## 8. 改代码前的必读
+## 7. 改代码前的必读
 
 [decisions.md](decisions.md) 记录了不变量（设备身份、`role` 只在连接上、控制开关语义、恢复阶梯、登录/登出绑定、
 allowlist、日志禁写内容等）。改动这些行为前先读它；`docs/incidents/` 有历史排查过程。

@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HarnessRemoteBridge } from '../src/harness-remote-bridge.js'
@@ -10,7 +10,62 @@ import { RpcError } from '../src/rpc-router.js'
 import type { LocalTypertGateway } from '../src/typert-gateway-contract.js'
 
 describe('HarnessRemoteBridge', () => {
-  it('forwards only the fixed alpha Gateway endpoint allowlist', async () => {
+  const roots: string[] = []
+  async function workspaceFixture(file: string): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'remote-file-'))
+    roots.push(root)
+    await mkdir(join(root, file, '..'), { recursive: true })
+    await writeFile(join(root, file), 'fixture')
+    return root
+  }
+  afterEach(async () => {
+    await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+  })
+
+  it('resolves a stored 0.3 Session before reading and refuses an unavailable root', async () => {
+    const root = await workspaceFixture('notes.txt')
+    const dispatch = vi.fn(async () => ({ ok: true as const }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.1',
+      undefined, undefined, async id => id === 'stored' ? root : join(root, 'missing'))
+    const read = (workspaceFileScopeId: string) => bridge.call({
+      endpoint: 'workspaceFiles/read', payload: { args: { workspaceFileScopeId, path: 'notes.txt' } },
+    })
+    await expect(read('stored')).resolves.toMatchObject({ ok: true })
+    dispatch.mockClear()
+    await expect(read('missing')).rejects.toMatchObject({ code: 'WORKSPACE_UNAVAILABLE' })
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('validates and rewrites the same positional workspace locator', async () => {
+    const root = await workspaceFixture('notes.txt')
+    const dispatch = vi.fn(async () => ({ ok: true as const }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.1',
+      undefined, undefined, () => root)
+    for (const args of [['session', './notes.txt'], [{ sessionId: 'session', path: './notes.txt' }]]) {
+      await bridge.call({ endpoint: 'workspaceFiles/read', payload: { args } })
+    }
+    expect(dispatch).toHaveBeenCalledWith('workspaceFiles/read', { args: ['session', 'notes.txt'] }, expect.any(AbortSignal))
+    expect(dispatch).toHaveBeenCalledWith('workspaceFiles/read', {
+      args: [{ sessionId: 'session', path: 'notes.txt' }],
+    }, expect.any(AbortSignal))
+  })
+
+  it('does not forward a live working directory that resolves through a symlink', async () => {
+    const root = await workspaceFixture('original.txt')
+    const other = await workspaceFixture('notes.txt')
+    const live = join(root, 'linked')
+    await symlink(other, live, 'junction')
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { values: { workingDirectory: live } } }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.1',
+      undefined, undefined, () => root)
+    await expect(bridge.call({
+      endpoint: 'workspaceFiles/read', payload: { args: { workspaceFileScopeId: 'session', path: 'notes.txt' } },
+    })).rejects.toMatchObject({ code: 'WORKSPACE_PATH_DENIED' })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(dispatch).toHaveBeenCalledWith('session/projections', expect.anything(), expect.any(AbortSignal))
+  })
+
+  it('forwards only allowlisted Gateway endpoints', async () => {
     const dispatch = vi.fn(async () => ({ ok: true as const, value: [{ id: 'session-1' }] }))
     const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(async () => undefined))
 
@@ -34,7 +89,7 @@ describe('HarnessRemoteBridge', () => {
     expect(dispatch).toHaveBeenCalledWith('permissionPresets/catalog', { args: {} }, expect.any(AbortSignal))
     await expect(bridge.call({ endpoint: 'permissionPresets/select', payload: { args: {} } })).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
     expect(dispatch).toHaveBeenCalledTimes(2)
-    for (const endpoint of ['session/projections', 'session/initializeDefaultModel', 'workspace/pinSession', 'workspace/unpinSession']) {
+    for (const endpoint of ['session/projections', 'session/state', 'session/wait', 'workspaceFiles/search', 'session/initializeDefaultModel', 'workspace/pinSession', 'workspace/unpinSession']) {
       const payload = { args: { request: { sessionId: 'session-1' } } }
       await expect(bridge.call({ endpoint, payload })).resolves.toMatchObject({ ok: true })
       expect(dispatch).toHaveBeenLastCalledWith(endpoint, payload, expect.any(AbortSignal))
@@ -42,8 +97,10 @@ describe('HarnessRemoteBridge', () => {
   })
 
   it('denies native workspace reads that escape the Session workspace', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-remote-workspace-'))
-    const outside = join(root, '..', 'outside.txt')
+    const sandbox = await mkdtemp(join(tmpdir(), 'dsh-remote-workspace-'))
+    const root = join(sandbox, 'workspace')
+    await mkdir(root)
+    const outside = join(sandbox, 'outside.txt')
     await writeFile(join(root, 'inside.txt'), 'inside')
     await writeFile(outside, 'outside')
     const dispatch = vi.fn(async () => ({ ok: true as const, value: { content: 'ok' } }))
@@ -62,8 +119,7 @@ describe('HarnessRemoteBridge', () => {
     expect(dispatch).toHaveBeenCalledWith('workspaceFiles/read', expect.objectContaining({
       args: expect.objectContaining({ path: 'inside.txt' }),
     }), expect.any(AbortSignal))
-    await rm(root, { recursive: true, force: true })
-    await rm(outside, { force: true })
+    await rm(sandbox, { recursive: true, force: true })
   })
 
   it('opts an existing Workspace in when its directory was deleted', async () => {
@@ -158,7 +214,7 @@ describe('HarnessRemoteBridge', () => {
     }
   })
 
-  it.each(['0.1.5-rc.1', '0.2.0-rc.1'])('selects the renamed command attachment field for a %s Host', async version => {
+  it.each(['0.1.5-rc.1', '0.2.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.5'])('selects the renamed command attachment field for a %s Host', async version => {
     const dispatch = vi.fn(async (_endpoint: string, payload: { args: Record<string, unknown> }) => {
       expect(payload.args).toEqual({ agentId: 'session-1', line: '/goal complete', submittedAttachments: [] })
       return { ok: true as const, value: { commandId: 'cmd-0.1.5' } }
@@ -206,7 +262,7 @@ describe('HarnessRemoteBridge', () => {
     ])
   })
 
-  it.each(['0.1.7-rc.1', '0.2.0-rc.1'])('adds the workspace root to legacy file-change subscriptions on %s', async version => {
+  it.each(['0.1.7-rc.1', '0.2.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.5'])('adds the workspace root to legacy file-change subscriptions on %s', async version => {
     const open = vi.fn(async () => (async function* () {
       yield { kind: 'ready' }
     })())
@@ -253,14 +309,14 @@ describe('HarnessRemoteBridge', () => {
   })
 
   it('re-roots a relative workspace file path through the live working directory', async () => {
-    const headerCwd = join(tmpdir(), 'practice')
+    const headerCwd = await workspaceFixture('kotlin/phase-1-kotlin-basics/notes/00-prologue.md')
     const liveCwd = join(headerCwd, 'kotlin')
     const dispatch = vi.fn(async (endpoint: string, payload: { args?: { path?: string } }) => {
       if (endpoint === 'session/projections') {
         return { ok: true as const, value: { asOfSeq: 1, values: { workingDirectory: liveCwd } } }
       }
       if (endpoint === 'workspaceFiles/stat') {
-        return { ok: true as const, value: { exists: payload.args?.path === join('kotlin', 'phase-1-kotlin-basics/notes/00-prologue.md') } }
+        return { ok: true as const, value: { exists: payload.args?.path === 'kotlin/phase-1-kotlin-basics/notes/00-prologue.md' } }
       }
       return { ok: true as const }
     })
@@ -281,13 +337,13 @@ describe('HarnessRemoteBridge', () => {
     expect(dispatch).toHaveBeenCalledWith('workspaceFiles/stat', {
       args: {
         workspaceFileScopeId: 'session-1',
-        path: join('kotlin', 'phase-1-kotlin-basics/notes/00-prologue.md'),
+        path: 'kotlin/phase-1-kotlin-basics/notes/00-prologue.md',
       },
     }, expect.any(AbortSignal))
   })
 
   it('re-roots an absolute workspace file path that was built from the header root', async () => {
-    const headerCwd = join(tmpdir(), 'practice')
+    const headerCwd = await workspaceFixture('kotlin/phase-1/notes/00.md')
     const liveCwd = join(headerCwd, 'kotlin')
     const dispatch = vi.fn(async (endpoint: string) => {
       if (endpoint === 'session/projections') {
@@ -313,12 +369,12 @@ describe('HarnessRemoteBridge', () => {
       payload: { args: { workspaceFileScopeId: 'session-1', path: join(headerCwd, 'phase-1/notes/00.md') } },
     })).resolves.toEqual({ ok: true, value: { exists: true } })
     expect(dispatch).toHaveBeenCalledWith('workspaceFiles/stat', {
-      args: { workspaceFileScopeId: 'session-1', path: join(liveCwd, 'phase-1/notes/00.md') },
+      args: { workspaceFileScopeId: 'session-1', path: 'kotlin/phase-1/notes/00.md' },
     }, expect.any(AbortSignal))
   })
 
   it('falls back to the original workspace file path when the re-rooted path misses', async () => {
-    const headerCwd = join(tmpdir(), 'practice')
+    const headerCwd = await workspaceFixture('phase-1-kotlin-basics/notes/00-prologue.md')
     const liveCwd = join(headerCwd, 'kotlin')
     const seen: string[] = []
     const dispatch = vi.fn(async (endpoint: string, payload: { args?: { path?: string } }) => {
@@ -347,12 +403,11 @@ describe('HarnessRemoteBridge', () => {
       payload: { args: { workspaceFileScopeId: 'session-1', path: 'phase-1-kotlin-basics/notes/00-prologue.md' } },
     })).resolves.toEqual({ ok: true, value: { exists: true } })
     expect(seen).toEqual([
-      join('kotlin', 'phase-1-kotlin-basics/notes/00-prologue.md'),
       'phase-1-kotlin-basics/notes/00-prologue.md',
     ])
   })
 
-  it.each(['0.1.7-rc.1', '0.2.0-rc.1'])('nests readBytes ranges for a %s Host', async version => {
+  it.each(['0.1.7-rc.1', '0.2.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.5'])('nests readBytes ranges for a %s Host', async version => {
     const dispatch = vi.fn(async () => ({ ok: true as const, value: { bytes: '' } }))
     const bridge = new HarnessRemoteBridge(
       gateway({ dispatch }),
@@ -450,12 +505,12 @@ describe('HarnessRemoteBridge', () => {
   // snapshot exceeded the 4 MiB secure-message limit: the frame could not be encrypted, the peer
   // connection dropped, and every Session on it sat on "history loading" until a timeout. Each attempt
   // is now measured and the request steps down until the page fits.
-  it('steps a history page down until one secure message can carry it', async () => {
+  it.each(['session/page', 'session/events'])('steps %s down until one secure message can carry it', async endpoint => {
     const dispatch = vi.fn(async (_endpoint: string, payload: { args: { maxMessages: number } }) => pageOf(payload.args.maxMessages))
     const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(async () => undefined))
 
     await expect(bridge.call({
-      endpoint: 'session/page',
+      endpoint,
       payload: { args: {
         address: { kind: 'session', sessionId: 'session-1' },
         throughSeq: 42,

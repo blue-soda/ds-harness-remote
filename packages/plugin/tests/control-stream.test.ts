@@ -139,6 +139,31 @@ describe('loopback status event stream', () => {
     expect(refused.statusCode).toBe(503)
   })
 
+  it('requires the admitted owner on DSH 0.3 and closes its stream on revocation', async () => {
+    let route!: Parameters<HostWebServerLike['register']>[0]
+    const peer = new AbortController()
+    const connection = { admit: vi.fn(), rpc: connectionHandle().rpc }
+    const stream = new ControlStatusStream(async () => ({ mode: 'local' }))
+    const dispose = registerControlRoute(connection, vi.fn(), {
+      register(value) { route = value; return () => {} },
+    }, stream)
+    expect(route.auth).toBe('required')
+    const base = await listen((req, res) => {
+      const kind = req.headers['x-test-role']
+      void route.handler(req, res, typeof kind === 'string' ? { principal: { kind }, signal: peer.signal } : undefined)
+    })
+    const url = base + STATUS_STREAM_PATH
+    expect((await fetch(url)).status).toBe(403)
+    expect((await fetch(url, { method: 'POST', headers: { 'x-test-role': 'guest' } })).status).toBe(403)
+    const response = await fetch(url, { headers: { 'x-test-role': 'owner' } })
+    expect(response.status).toBe(200)
+    const reader = response.body!.getReader()
+    await readText(reader, text => text.includes('data: '))
+    peer.abort()
+    await expect(reader.read()).rejects.toThrow()
+    await dispose()
+  })
+
   it('serves the stream over the registered loopback route and keeps the RPC path intact', async () => {
     const calls: string[] = []
     const handler: ControlRouteHandler = async (endpoint, payload): Promise<RpcResult<unknown>> => {

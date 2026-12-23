@@ -64,6 +64,8 @@ jobs:
         run: |
           pnpm --filter './packages/**' -r build
           pnpm -r check
+          node scripts/verify-dsh-plugin.mjs
+          git diff --exit-code -- packages/plugin/dist/index.js packages/plugin/dist/client.github.js
 
       - name: Run tests
         run: pnpm -r test
@@ -76,18 +78,12 @@ jobs:
           mkdir -p release-assets
           pnpm --dir packages/plugin pack --pack-destination "$GITHUB_WORKSPACE/release-assets"
 
-      - name: Stage release assets
-        run: |
-          cd release-assets
-          sha256sum *.tgz > SHA256SUMS.txt
-
       - name: Build and package browser extension
         run: |
           NODE_ENV=production pnpm --dir apps/browser build
-          mkdir -p release-assets/browser-extension
           cd apps/browser
           zip -qr "$GITHUB_WORKSPACE/release-assets/dsh-remote-browser-${GITHUB_REF_NAME}.zip" \
-            manifest.json popup.html styles.css media dist
+            manifest.json popup.html styles.css _locales media dist
 
       - name: Update release checksums
         run: |
@@ -102,7 +98,7 @@ jobs:
           if npm view "$PACKAGE_NAME"@"$VERSION" >/dev/null 2>&1; then
             echo "Version already exists on npm, skip publish."
           else
-            (cd packages/plugin && npm publish)
+            npm publish "release-assets/blue-soda-dsh-remote-$VERSION.tgz" --access public
           fi
 
       - name: Publish GitHub Packages plugin
@@ -111,7 +107,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           PACKAGE_SCOPE="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          PACKAGE_NAME="@${PACKAGE_SCOPE}/ds-harness-remote"
+          PACKAGE_NAME="@${PACKAGE_SCOPE}/dsh-remote"
           NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/github-packages.npmrc"
           export NPM_CONFIG_USERCONFIG PACKAGE_NAME
 
@@ -126,7 +122,7 @@ jobs:
 
           GITHUB_PACKAGE_DIR="$RUNNER_TEMP/github-package"
           mkdir -p "$GITHUB_PACKAGE_DIR"
-          tar -xzf "release-assets/ds-harness-remote-$VERSION.tgz" -C "$GITHUB_PACKAGE_DIR"
+          tar -xzf "release-assets/blue-soda-dsh-remote-$VERSION.tgz" -C "$GITHUB_PACKAGE_DIR"
 
           node --input-type=module <<'NODE'
           import { readFile, writeFile } from 'node:fs/promises'

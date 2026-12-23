@@ -43,12 +43,12 @@ Return to the same Harness session from whichever device is with you. Harness ke
 The DeepSeek Harness desktop edition is supported. When installing manually, use this pinned
 plugin version through DSH's plugin manager:
 
-`@blue-soda/dsh-remote@0.6.1`
+`@blue-soda/dsh-remote@0.6.2`
 
 ## Features
 
 - Continue active sessions and review their latest progress from another device
-- Send new instructions, change direction, and use image prompts with supported Harness versions from `dsh-v0.1.1-rc.2` through `dsh-v0.2.0-rc.2`
+- Send new instructions, change direction, and use image prompts with [compatible Harness versions](docs/compatibility.md)
 - Answer questions and permission requests from clients with live conversation controls
 - Support the DeepSeek Harness desktop edition with pinned Remote plugin releases
 - Open workspaces from another authorized computer on the same account
@@ -56,6 +56,7 @@ plugin version through DSH's plugin manager:
 - Run a terminal-only [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile as a Host and authorize it with a GitHub QR code
 - The Harness Host does not need a public listening port. Connect securely from anywhere with internet access over a bidirectional end-to-end encrypted channel
 - Native workspace files, read-only previews, terminal access, and authorized local development-service previews are available through the Harness sidebar.
+- 0.6.2 supports the DSH `0.3.0-rc.5` plugin manager, session events and workspace file API.
 - 0.6.1 treats expired Remote credentials as unauthorized, so a long-offline device re-authorizes through the logged-in DSH session instead of staying on "正在登录…".
 - 0.6.0 confines native workspace-file reads to the workspace and fixes the mobile Remote dialog and stale exit control.
 
@@ -66,7 +67,7 @@ plugin version through DSH's plugin manager:
 Remote supports the DeepSeek Harness desktop edition. Use this pinned plugin version through the
 command-line installation below:
 
-`@blue-soda/dsh-remote@0.6.1`
+`@blue-soda/dsh-remote@0.6.2`
 
 ### dsh-TUI Host
 
@@ -78,7 +79,7 @@ For terminal Host setup with [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI), 
 Add the exact package version through DSH's plugin manager for the `web` profile:
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.1
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
 ```
 
 `-w` targets the profile's own workspace root. It is required on pnpm below 11, which

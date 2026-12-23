@@ -42,12 +42,12 @@
 
 Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插件管理器使用这个固定版本：
 
-`@blue-soda/dsh-remote@0.6.1`
+`@blue-soda/dsh-remote@0.6.2`
 
 ## 主要特性
 
 - 从另一台设备继续活跃会话，查看最新进展
-- 发送新指令、调整任务方向，并在 `dsh-v0.1.1-rc.2` 至 `dsh-v0.2.0-rc.2` 范围内的受支持 Harness 版本中使用图片 Prompt
+- 发送新指令、调整任务方向，并在[兼容的 Harness 版本](docs/compatibility.zh.md)中使用图片 Prompt
 - 在支持实时会话控制的客户端中回答问题、处理权限请求
 - 支持 DeepSeek Harness 桌面版，并可使用固定版本的 Remote 插件
 - 打开同一账号下另一台已授权电脑上的 Workspace
@@ -55,6 +55,7 @@ Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插�
 - 可将纯终端 [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile 作为 Host，并通过 GitHub 二维码授权
 - Harness 主机无需开放公网监听端口。你可以从任意可上网的地方，通过双向端到端加密链路安全连接
 - 通过 Harness 原生侧栏提供工作区文件、只读预览、终端和已授权本机开发服务预览
+- 0.6.2 适配 DSH `0.3.0-rc.5` 的插件管理器、会话事件和工作区文件接口。
 - 0.6.1 将过期的 Remote 凭据视为未授权，长期离线的设备会通过已登录的 DSH 会话重新授权，而不是一直停在“正在登录…”。
 - 0.6.0 将原生工作区文件读取限制在工作区内，并修复移动端 Remote 弹窗和回退后残留的退出按钮。
 
@@ -64,7 +65,7 @@ Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插�
 
 Remote 已支持 DeepSeek Harness 桌面版。通过下面的命令行安装方式使用这个固定版本：
 
-`@blue-soda/dsh-remote@0.6.1`
+`@blue-soda/dsh-remote@0.6.2`
 
 ### dsh-TUI Host
 
@@ -76,7 +77,7 @@ Remote 已支持 DeepSeek Harness 桌面版。通过下面的命令行安装方�
 通过 DSH 插件管理命令，将确切版本加入 `web` profile：
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.1
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
 ```
 
 `-w` 表示加到 profile 自身的 workspace root；pnpm 低于 11 时不加会直接报

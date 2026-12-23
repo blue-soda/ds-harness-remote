@@ -30,7 +30,7 @@ await buildAtomically({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  sourcemap: true,
+  sourcemap: 'external',
   outfile: join(root, 'dist/index.js'),
   external: ['@deepseek-ai/*', '@roamhq/wrtc', 'qrcode', 'werift', 'ws'],
 })

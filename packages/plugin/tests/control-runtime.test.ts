@@ -376,6 +376,28 @@ describe('PluginControlRuntime automatic DeepSeek authorization', () => {
     )
   }
 
+  it.each(['account', 'deepseek', 'host_registration_code', 'owned_device'])(
+    'only releases a DeepSeek authorization on DSH sign-out (source %s)', async method => {
+      const settings = settingsBinding({})
+      const client = {
+        hasServerAuthorization: async () => true,
+        authorizationMethod: async () => method,
+      }
+      const runtime = new PluginControlRuntime(
+        resolveConfig({}), '/unused', settings, client as unknown as ClientModeRuntime, undefined,
+        { read: async () => undefined, startSignIn: async () => ({}), signOut: async () => true },
+      )
+      const internals = runtime as unknown as {
+        logout: (options: { releaseDeepSeek: boolean }) => Promise<void>
+        reconcileWithDeepSeek: () => Promise<void>
+      }
+      const logout = vi.spyOn(internals, 'logout').mockResolvedValue(undefined)
+      await internals.reconcileWithDeepSeek()
+      if (method === 'deepseek') expect(logout).toHaveBeenCalledWith({ releaseDeepSeek: false })
+      else expect(logout).not.toHaveBeenCalled()
+    },
+  )
+
   /**
    * The settings poll runs while the card is open. Starting one exchange per poll re-armed the signing-in flag
    * before the previous exchange finished, so a card that had already been authorized kept reading "signing in".
@@ -546,10 +568,11 @@ describe('PluginControlRuntime DeepSeek sign-in', () => {
     }))
     // DSH is signed out when the user clicks, so the grant that arrives afterwards is the one they authorized.
     let grant: string | undefined
+    const read = vi.fn(async () => (grant === undefined ? undefined : { token: grant }))
     const handler = register(new PluginControlRuntime(
       resolveConfig(settings.get()), directory, settings, undefined, undefined,
       {
-        read: async () => (grant === undefined ? undefined : { token: grant }),
+        read,
         startSignIn: async () => {
           grant = 'platform-grant-value'
           return {}
@@ -564,6 +587,8 @@ describe('PluginControlRuntime DeepSeek sign-in', () => {
     expect(calls).toHaveLength(0)
 
     await expect(handler('settings.configure', payload, signal())).resolves.toMatchObject({ ok: true })
+    // Neither the mutation response nor the next poll may launch another sign-in.
+    expect(read).toHaveBeenCalledTimes(2)
     const afterFirst = calls.length
     expect(calls.filter(url => url.endsWith('/api/v1/auth/deepseek'))).toHaveLength(1)
 

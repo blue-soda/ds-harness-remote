@@ -13,7 +13,7 @@ import type { AuthenticatedPeerChannel } from '../src/types.js'
 import type { LocalTypertGateway } from '../src/typert-gateway-contract.js'
 
 describe('HostPluginRuntime multi-Client routing', () => {
-  it.each(['0.1.5-rc.1', '0.2.0-rc.1'])('advertises ApiProxy alongside Session V3 on %s', async version => {
+  it.each(['0.1.5-rc.1', '0.2.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.5'])('advertises ApiProxy alongside Session V3 on %s', async version => {
     const runtime = new HostPluginRuntime(
       config(),
       identities(),

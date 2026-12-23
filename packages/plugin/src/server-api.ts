@@ -29,9 +29,7 @@ export interface OAuthQrSession {
 export type OAuthProvider = 'wechat' | 'zhihu' | 'github'
 
 /**
- * QR-login providers this build offers. The self-hosted server implements
- * WeChat; Zhihu and GitHub remain implemented for the hosted server but are not
- * offered here. This is the one place to enable or retire a provider.
+ * Providers offered by the CLI. The Server controls which OAuth flows are configured.
  */
 export const ENABLED_QR_PROVIDERS: readonly OAuthProvider[] = ['github']
 
@@ -53,7 +51,7 @@ export type OAuthQrPollResult =
   | { status: 'complete'; authorization: DeviceAuthorization }
 
 export interface DeviceAuthorization {
-  method: 'account' | 'host_registration_code' | 'owned_device'
+  method: 'account' | 'deepseek' | 'host_registration_code' | 'owned_device'
   account?: string
   expiresAt?: number
   isAdmin?: boolean
@@ -109,12 +107,16 @@ export class HostServerApi {
 
   /** Check the persisted device credential without issuing or refreshing one. */
   async hasStoredAuthorization(): Promise<boolean> {
+    return (await this.storedAuthorizationMethod()) !== undefined
+  }
+
+  async storedAuthorizationMethod(): Promise<ServerCredentials['authorizationMethod'] | undefined> {
     const identity = this.requireIdentity()
     const stored = await this.store.load(this.baseUrl, identity.deviceId)
     // An expired refresh token cannot re-authorize this device. Treat it as
     // absent so the DeepSeek reconcile path can sign in again instead of
     // reporting "authorized" and leaving the panel spinning on "signing in".
-    return stored !== undefined && stored.refreshTokenExpiresAt > Date.now()
+    return stored !== undefined && stored.refreshTokenExpiresAt > Date.now() ? stored.authorizationMethod : undefined
   }
 
   /**
@@ -202,10 +204,10 @@ export class HostServerApi {
     await this.register(identity, {
       accountToken: login.token,
       account: login.account,
-      authorizationMethod: 'account',
+      authorizationMethod: 'deepseek',
     })
     return {
-      method: 'account',
+      method: 'deepseek',
       account: login.account,
       expiresAt: login.expiresAt,
       isAdmin: login.isAdmin,
@@ -385,7 +387,7 @@ export class HostServerApi {
     authorization?: {
       accountToken: string
       account: string
-      authorizationMethod: 'account'
+      authorizationMethod: 'account' | 'deepseek'
     },
   ): Promise<ServerCredentials> {
     const tokens = await this.publicRequest<TokenPair>('/api/v1/devices/register', {

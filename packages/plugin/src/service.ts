@@ -26,7 +26,7 @@ import {
 import { HostServerConnection } from './server-connection.js'
 import { ServerCredentialStore } from './server-credentials.js'
 import { HarnessApiBridge, type TypertGatewayLike } from './harness-api-bridge.js'
-import { HarnessRemoteBridge } from './harness-remote-bridge.js'
+import { HarnessRemoteBridge, type WorkspaceRootResolver } from './harness-remote-bridge.js'
 import type { LocalTypertGateway } from './typert-gateway-contract.js'
 import { loadNodeRtcFactory } from './werift-rtc.js'
 import type { AuthenticatedPeerChannel } from './types.js'
@@ -102,10 +102,7 @@ export class HostPluginRuntime {
     private readonly fileViewerHost?: () => FileViewerHostServiceLike | undefined,
     /** PTY-backed terminal provider from the Host `subprocess` service, when present. */
     private readonly terminalSpawner?: RemoteTerminalSpawner,
-    /** Resolves the Host `sessions` service lazily; its registration may follow this plugin. */
-    private readonly sessionSource?: () => {
-      get?(sessionId: string): { header?: { cwd?: string } } | undefined
-    } | undefined,
+    private readonly workspaceRoot?: WorkspaceRootResolver,
   ) {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
@@ -137,9 +134,7 @@ export class HostPluginRuntime {
               this.codexWorkspaceState,
               this.terminalSpawner,
             ),
-            this.sessionSource === undefined
-              ? undefined
-              : (sessionId: string) => this.sessionSource?.()?.get?.(sessionId)?.header?.cwd,
+            this.workspaceRoot,
           )
         : undefined
       const fileViewer = new RemoteFileViewerBridge(

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -34,7 +35,7 @@ export interface PluginSettingsView {
 }
 
 export interface PluginAssociation {
-  method: 'account' | 'host_registration_code' | 'owned_device'
+  method: 'account' | 'deepseek' | 'host_registration_code' | 'owned_device'
   account?: string
 }
 
@@ -106,39 +107,16 @@ export class PluginControlRuntime {
     private readonly settings: PluginSettingsBinding | undefined,
     private readonly client: ClientModeRuntime | undefined,
     private readonly host: HostAuthorizationControl | undefined,
-    private readonly deepseekSession: DeepSeekSessionSource | undefined = undefined,
+    private readonly sessionSource?: DeepSeekSessionSource | (() => DeepSeekSessionSource | undefined),
   ) {
   }
 
-  /**
-   * The DeepSeek grant whose Server authorization this runtime already completed.
-   *
-   * The client polls this control endpoint while the browser page is open, and
-   * every call used to re-run the authorization: that repeats a platform request
-   * and re-registers the device, which rotates its tokens. The Host connection
-   * using those tokens then fails with AUTH_INVALID, intermittently, right after a
-   * sign-in. Verify once per grant instead.
-   */
-  private verifiedDeepSeekToken?: string
-  private verifiedDeepSeekAuthorization?: DeviceAuthorization
+  private resolveSessionSource(): DeepSeekSessionSource | undefined {
+    return typeof this.sessionSource === 'function' ? this.sessionSource() : this.sessionSource
+  }
 
-  /**
-   * Whether a sign-in the user asked for is in flight.
-   *
-   * Only a sign-in the user started may register this device. DSH's own platform session is not consent on its
-   * own: accepting it without a click silently signed a new device into whichever DeepSeek account DSH happened
-   * to hold, and with account creation enabled on the Server that produced a brand-new *empty* account - the
-   * "new device lands in an empty account" report.
-   *
-   * The grant itself is deliberately not compared against what DSH held when the flow started. The user asked for
-   * this sign-in and completed it in the browser, so the account DSH holds afterwards is the one they authorized;
-   * when the platform hands back the same grant - re-authorizing as the same account does exactly that - refusing
-   * it would only loop the user through the browser again. The cost is that a browser page the user opens and
-   * then abandons also ends in an authorization, with the account DSH already held; they still asked for it, and
-   * the alternative was the silent-consent bug above.
-   *
-   * `undefined` means no sign-in is in flight, which is also the state after a completed authorization.
-   */
+  /** Avoid rotating device tokens on each settings poll. Never retain the platform grant. */
+  private verifiedGrant?: { digest: string; authorization: DeviceAuthorization }
 
   register(connection: HostConnectionHandle, webServer?: HostWebServerLike): () => Promise<void> {
     const statusStream = new ControlStatusStream(() => this.streamStatus())
@@ -164,7 +142,12 @@ export class PluginControlRuntime {
   private async handle(endpoint: string, payload: unknown, signal: AbortSignal): Promise<RpcResult<unknown>> {
     try {
       if (endpoint === 'settings.development.set') return ok(await this.setDevelopment(payload))
-      if (endpoint === 'settings.get') return ok(await this.settingsView())
+      if (endpoint === 'settings.get') {
+        // Only an explicit poll reconciles the session. Rendering a mutation's
+        // response must never trigger another login, especially after logout.
+        await this.reconcileWithDeepSeek()
+        return ok(await this.settingsView())
+      }
       if (endpoint === 'settings.configure') return ok(await this.configure(payload))
       if (endpoint === 'settings.server.set') return ok(await this.setServer(payload))
       if (endpoint === 'settings.codex.set') return ok(await this.setCodex(payload))
@@ -262,17 +245,18 @@ export class PluginControlRuntime {
     } else if (value.provider === 'deepseek') {
       // Sign in with the DeepSeek account DSH is already using. The Server
       // confirms the grant with the platform, so it never trusts this claim.
-      if (this.deepseekSession === undefined) {
+      const deepseekSession = this.resolveSessionSource()
+      if (deepseekSession === undefined) {
         throw new ClientModeError('METHOD_NOT_ALLOWED', 'DeepSeek account sign-in is unavailable in this profile.')
       }
-      const session = await this.deepseekSession.read()
+      const session = await deepseekSession.read()
       // B (user decision 2026-10-29): an existing DSH DeepSeek session is enough - remote and DSH sign in and out
       // together. The Server still confirms the grant with the platform and matches the account by platform id.
       if (session === undefined) {
         // Ask the user, in the browser, for the account they actually want. Nothing is authorized yet, so the
         // settings are left untouched. The panel shows the button again for as long as this keeps being the
         // answer; being signed out is not an error, so no error is raised.
-        const started = await this.deepseekSession.startSignIn({
+        const started = await deepseekSession.startSignIn({
           callbackOrigin: typeof value.callbackOrigin === 'string' ? value.callbackOrigin : '',
           loginSource: value.loginSource === 'desktop' ? 'desktop' : 'web',
           locale: typeof value.locale === 'string' ? value.locale : 'en',
@@ -288,12 +272,16 @@ export class PluginControlRuntime {
       // Verify a completed grant once. Re-verifying repeats a platform request and
       // re-registers the device, rotating the tokens the Host connection is already
       // using; polling this endpoint must not invalidate them.
-      if (this.verifiedDeepSeekToken === session.token && this.verifiedDeepSeekAuthorization !== undefined) {
-        authorization = this.verifiedDeepSeekAuthorization
+      const digest = createHash('sha256')
+        .update(JSON.stringify([api.baseUrl, identity.deviceId, session.token]))
+        .digest('hex')
+      const stored = await new ServerCredentialStore(directory).load(api.baseUrl, identity.deviceId)
+      if (this.verifiedGrant?.digest === digest && stored?.authorizationMethod === 'deepseek'
+        && stored.refreshTokenExpiresAt > Date.now()) {
+        authorization = this.verifiedGrant.authorization
       } else {
         authorization = await api.authorizeWithDeepSeek(identity, session.token)
-        this.verifiedDeepSeekToken = session.token
-        this.verifiedDeepSeekAuthorization = authorization
+        this.verifiedGrant = { digest, authorization }
       }
     } else {
       if (typeof value.email !== 'string' || typeof value.password !== 'string') {
@@ -312,9 +300,7 @@ export class PluginControlRuntime {
       try {
         this.host.reconnectHost?.()
       } catch (error) {
-      // Diagnostics: the code alone (no tokens, no payloads) - an automatic authorization that fails silently is
-      // invisible to the user, who only sees the sign-in button.
-      console.error(`[dsh-remote] reconcile failed ${JSON.stringify({ code: String((error as { code?: unknown })?.code ?? '') })}`)
+        console.error('[dsh-remote] Host reconnect failed', (error as { code?: string })?.code)
         // The panel's status reports whatever happened next.
       }
     }
@@ -432,9 +418,7 @@ export class PluginControlRuntime {
     const config = resolveConfig(this.settings.get())
     // Signing out discards the credentials, so the next sign-in has to verify its
     // grant with the Server again rather than reuse a cached authorization.
-    this.verifiedDeepSeekToken = undefined
-    this.verifiedDeepSeekAuthorization = undefined
-    // A sign-in that was in flight belongs to the session being released; the next click starts a new one.
+    this.verifiedGrant = undefined
     if (config.serverUrl !== undefined) {
       await Promise.all([
         this.client?.clearClientAuthorization(),
@@ -452,14 +436,13 @@ export class PluginControlRuntime {
     // The panel derives "signing in" from this flag; a sign-out must clear it or the card stays on "signing in".
     if (this.client !== undefined) this.client.hasDeepSeekSession = false
     let deepseekSignedOut = false
-    if (this.deepseekSession !== undefined) {
+    const deepseekSession = this.resolveSessionSource()
+    if (deepseekSession !== undefined) {
       try {
         // Only an explicit sign-out releases DSH; the automatic path must never sign DSH out on its own.
-        deepseekSignedOut = options.releaseDeepSeek === false ? false : await this.deepseekSession.signOut()
+        deepseekSignedOut = options.releaseDeepSeek === false ? false : await deepseekSession.signOut()
       } catch (error) {
-      // Diagnostics: the code alone (no tokens, no payloads) - an automatic authorization that fails silently is
-      // invisible to the user, who only sees the sign-in button.
-      console.error(`[dsh-remote] reconcile failed ${JSON.stringify({ code: String((error as { code?: unknown })?.code ?? '') })}`)
+        console.error('[dsh-remote] DeepSeek sign-out failed', (error as { code?: string })?.code)
         deepseekSignedOut = false
       }
     }
@@ -491,28 +474,29 @@ export class PluginControlRuntime {
     }
     return this.client === undefined ? this.hostOnlyStatus() : await this.client.status()
   }
-  /** Consecutive reconciliations without a DSH session: DSH refreshes its grant, so one empty read is not a sign-out. */
-  /** Guards against re-entry through configure(), which reads the settings view back. */
+
+  /** Prevent concurrent settings polls from starting duplicate exchanges. */
   private reconcilingWithDeepSeek = false
   /** The authorization exchange in flight; a settings poll must not start a second one. */
   private deepseekAuthorization?: Promise<void>
-
 
   /**
    * Keep this device's Server credentials in step with DSH's DeepSeek session - that session is the credential, and
    * the Server verifies it before issuing this device its own tokens.
    *
-   * Three cases: DSH signed in and this device not authorized -> authorize; DSH signed out and this device authorized
+   * Three cases: DSH signed in and this device not authorized -> authorize; DSH signed out and this device authorized by DeepSeek
    * -> sign out; otherwise nothing. At most one exchange at a time, from the settings poll the panel already makes.
    */
   private async reconcileWithDeepSeek(): Promise<void> {
-    if (this.deepseekSession === undefined || this.reconcilingWithDeepSeek) return
+    if (this.client === undefined || this.reconcilingWithDeepSeek) return
+    const deepseekSession = this.resolveSessionSource()
+    if (deepseekSession === undefined) return
     this.reconcilingWithDeepSeek = true
     try {
-      const session = await this.deepseekSession.read()
-      if (this.client !== undefined) this.client.hasDeepSeekSession = session !== undefined
-      const authorized = this.client === undefined ? false : await this.client.hasServerAuthorization()
-      const authorizationMethod = this.client === undefined
+      const session = await deepseekSession.read()
+      this.client.hasDeepSeekSession = session !== undefined
+      const authorized = await this.client.hasServerAuthorization()
+      const authorizationMethod = session !== undefined || !authorized
         ? undefined
         : await this.client.authorizationMethod?.()
       if (session === undefined && authorized && authorizationMethod === 'deepseek') {
@@ -528,12 +512,12 @@ export class PluginControlRuntime {
       // already been authorized kept reading "signing in" and the device registered (and rotated its tokens)
       // repeatedly.
       if (this.deepseekAuthorization !== undefined) return
-      if (this.client !== undefined) this.client.authorizingWithDeepSeek = true
+      this.client.authorizingWithDeepSeek = true
       // Not awaited: opening the card waits on the local half only, while the exchange takes as long as the platform
       // check.
       this.deepseekAuthorization = (async () => {
         try {
-          await this.configure({ provider: 'deepseek', serverUrl: this.config.serverUrl })
+          await this.configure({ provider: 'deepseek', serverUrl: this.settings?.get().serverUrl ?? this.config.serverUrl })
         } catch (error) {
           console.error(`[dsh-remote] reconcile failed ${JSON.stringify({ code: String((error as { code?: unknown })?.code ?? '') })}`)
         } finally {
@@ -546,15 +530,7 @@ export class PluginControlRuntime {
     }
   }
 
-  /**
-   * Keeps the reconciliation alive without the panel: DSH can be signed in or out while the card is closed, and the
-   * plugin has to follow. Only local reads - the exchange itself is throttled to one per ten seconds.
-   */
-
   private async settingsView(): Promise<PluginSettingsView> {
-    // Awaited: the local half is fast, and opening the card must already reflect a DSH sign-out (the exchange inside
-    // is detached, so this never waits for the platform).
-    await this.reconcileWithDeepSeek()
     const config = this.settings === undefined ? editableConfig(this.config) : editableConfig(resolveConfig(this.settings.get()))
     const associations = await this.associations(config)
     // One identity means one association: the panel no longer has a role to pick.
@@ -591,7 +567,7 @@ export class PluginControlRuntime {
     })
     const identity = await identities.loadOrCreate(hostname())
     const credentials = await new ServerCredentialStore(identities.directory).load(serverUrl, identity.deviceId)
-    if (credentials === undefined) return undefined
+    if (credentials === undefined || credentials.refreshTokenExpiresAt <= Date.now()) return undefined
     // Credentials on disk are not credentials the Server still accepts. When the device row is gone - a revoke,
     // or a Server state cleanup - the files stay behind, and the panel used to render the authorized view: an
     // empty device list and a control switch that answered AUTH_INVALID. Reporting no association while a
@@ -650,11 +626,13 @@ function editableConfig(config: ResolvedConfig): Config {
           initialDelayMs: config.reconnect.initialDelayMs,
           maxDelayMs: config.reconnect.maxDelayMs,
           jitter: config.reconnect.jitter,
+          replacedRetryMs: config.reconnect.replacedRetryMs,
         }
       : false,
     codex: {
       enabled: config.codex.enabled,
       binary: config.codex.binary,
+      showUnprojectedSessions: config.codex.showUnprojectedSessions,
     },
     ...(config.acp === undefined ? {} : { acp: { enabled: config.acp.enabled, backends: config.acp.backends } }),
   }

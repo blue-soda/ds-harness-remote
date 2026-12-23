@@ -42,6 +42,43 @@ interface DeepSeekAccountLike {
   signOut(client: { version: string; locale: string; timezoneOffsetSeconds: number }): Promise<unknown>
 }
 
+// Desktop can provide the account service after Remote starts, or replace it on
+// reload. Resolve it per operation so a missing service never implies sign-out.
+function resolveDeepSeekSession(ctx: Context): DeepSeekSessionSource | undefined {
+  const deepseekAccount = ctx.get('deepseekAccount') as DeepSeekAccountLike | undefined
+  if (deepseekAccount === undefined) return undefined
+  return {
+    read: async () => {
+      const session = await deepseekAccount.getPlatformSession()
+      return session === null || session.token.length === 0 ? undefined : { token: session.token }
+    },
+    startSignIn: async request => {
+      // The account service owns the attempt; we supply only the identity of
+      // the UI that asked and the loopback origin that receives the callback.
+      const view = await deepseekAccount.startSignIn({
+        version: PLUGIN_VERSION,
+        locale: request.locale,
+        timezoneOffsetSeconds: request.timezoneOffsetSeconds,
+      }, request.callbackOrigin, request.loginSource)
+      const authorizeUrl = view?.attempt?.authorizeUrl
+      return typeof authorizeUrl === 'string' && authorizeUrl.length > 0 ? { authorizeUrl } : {}
+    },
+    signOut: async () => {
+      // The official call carries the identity of the UI that asked. Here the
+      // Host answers for itself, so it reports its own clock and locale; the
+      // platform only uses them to attribute the request.
+      await deepseekAccount.signOut({
+        version: PLUGIN_VERSION,
+        locale: hostLocale(),
+        timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+      })
+      // The account service returns the resulting state; a signed-out state is
+      // the only outcome that means the authorization was actually released.
+      return (await deepseekAccount.getPlatformSession()) === null
+    },
+  }
+}
+
 /**
  * The Host's own UI language, for platform calls the Host makes for itself.
  *
@@ -258,47 +295,17 @@ async function activate(
   // termination for remote terminals. Profiles without it fall back to the plain
   // pipe spawner inside the bridge.
   const subprocess = ctx.get('subprocess', false) as HostSubprocessLike | undefined
-  // The Host session service owns each Session's header. It is optional and may
-  // register after this plugin, so it is resolved lazily at file-open time.
-  const sessionSource = () => ctx.get('sessions', false) as {
-    get?(sessionId: string): { header?: { cwd?: string } } | undefined
-  } | undefined
-  // The official DeepSeek account service owns the browser-issued account grant.
-  // It is optional: profiles without it simply offer no DeepSeek sign-in, and the
-  // grant is read per call rather than held.
-  const deepseekAccount = ctx.get('deepseekAccount', false) as DeepSeekAccountLike | undefined
-  const deepseekSession: DeepSeekSessionSource | undefined = deepseekAccount === undefined
-    ? undefined
-    : {
-      read: async () => {
-        const session = await deepseekAccount.getPlatformSession()
-        return session === null || session.token.length === 0 ? undefined : { token: session.token }
-      },
-      startSignIn: async request => {
-        // The account service owns the attempt; we supply only the identity of
-        // the UI that asked and the loopback origin that receives the callback.
-        const view = await deepseekAccount.startSignIn({
-          version: PLUGIN_VERSION,
-          locale: request.locale,
-          timezoneOffsetSeconds: request.timezoneOffsetSeconds,
-        }, request.callbackOrigin, request.loginSource)
-        const authorizeUrl = view?.attempt?.authorizeUrl
-        return typeof authorizeUrl === 'string' && authorizeUrl.length > 0 ? { authorizeUrl } : {}
-      },
-      signOut: async () => {
-        // The official call carries the identity of the UI that asked. Here the
-        // Host answers for itself, so it reports its own clock and locale; the
-        // platform only uses them to attribute the request.
-        await deepseekAccount.signOut({
-          version: PLUGIN_VERSION,
-          locale: hostLocale(),
-          timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
-        })
-        // The account service returns the resulting state; a signed-out state is
-        // the only outcome that means the authorization was actually released.
-        return (await deepseekAccount.getPlatformSession()) === null
-      },
-    }
+  // Resolve lazily because file and session services can start after this plugin.
+  const workspaceRoot = async (sessionId: string, signal: AbortSignal) => {
+    const files = ctx.get('workspaceFiles', false) as {
+      scopeOf?(id: string, signal: AbortSignal): Promise<{ workspaceRoot: string } | undefined>
+    } | undefined
+    if (files?.scopeOf) return (await files.scopeOf(sessionId, signal))?.workspaceRoot
+    const sessions = ctx.get('sessions', false) as {
+      get?(id: string): { header?: { cwd?: string } } | undefined
+    } | undefined
+    return sessions?.get?.(sessionId)?.header?.cwd
+  }
   const runtime = new HostPluginRuntime(
     config,
     hostIdentities,
@@ -307,7 +314,7 @@ async function activate(
     localTypertGateway,
     () => ctx.get('fileViewerHost') as FileViewerHostServiceLike | undefined,
     subprocess === undefined ? undefined : subprocessTerminalSpawner(subprocess),
-    sessionSource,
+    workspaceRoot,
   )
 
   let clientRuntime: ClientModeRuntime | undefined
@@ -333,7 +340,9 @@ async function activate(
 
   const controlRuntime = connection === undefined
     ? undefined
-    : new PluginControlRuntime(config, defaultIdentityDirectory, settingsBinding, clientRuntime, hostControl, deepseekSession)
+    : new PluginControlRuntime(
+      config, defaultIdentityDirectory, settingsBinding, clientRuntime, hostControl, () => resolveDeepSeekSession(ctx),
+    )
 
   ctx.provide('dshRemote', runtime)
   if (clientRuntime !== undefined) ctx.provide('dshRemoteClient', clientRuntime)

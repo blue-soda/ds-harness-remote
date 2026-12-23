@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.2 - Unreleased
+
+- Target DSH 0.3.0-rc.5 with the current plugin manager, session event pages and observation calls. Keep the Remote V3 capability separate from the on-disk session format.
+- Register Remote settings under the installed package name for both the bundle and the plugin row.
+- Keep the sign-in button available after a failed automatic authorization. Check the local credential before treating an empty device list as a signed-in account.
+- Resolve workspace roots through the native scope service and validate the final path after applying live working-directory changes.
+- Restore authenticated Web status streams on the peer-based WebServer. Restrict controls to the owner and disconnect revoked subscribers.
+- Resolve the optional DSH account service at the time of the request. Linux Desktop can start Remote before the account service becomes available.
+- Record new DeepSeek sign-ins separately from password authorizations so DSH sign-out only releases linked credentials. Existing ambiguous account credentials retain their previous classification.
+- Preserve standby retry delays and Codex visibility when editing settings. Accept HTTP on IPv6 loopback.
+- Include localization resources in the browser extension archive and publish the same plugin tarball that accompanies the GitHub release.
+
 ## 0.6.1 - 2026-12-01
 
 - A long-offline Remote device now re-authorizes instead of staying stuck on "正在登录…". `hasStoredAuthorization()` previously returned true whenever `server-credentials.json` existed, even after its refresh token had expired; reconciliation therefore believed the device was still authorized and never started a new sign-in. It now requires `refreshTokenExpiresAt > Date.now()`, so an expired credential is treated as absent and DSH's DeepSeek session can authorize the device again.

@@ -37,7 +37,26 @@ describe('plugin config', () => {
     expect(() => resolveConfig({ serverUrl: 'https://remote.example.com?token=secret' })).toThrow(/query parameters/)
     expect(() => resolveConfig({ serverUrl: 'https://remote.example.com/api' })).toThrow(/without a path/)
     expect(resolveConfig({ serverUrl: 'http://localhost:8080' }).serverUrl).toBe('http://localhost:8080')
+    expect(normalizeServerUrl('http://[::1]:8080/')).toBe('http://[::1]:8080')
     expect(normalizeServerUrl('https://REMOTE.example.com/')).toBe('https://remote.example.com')
+  })
+
+  it('validates standby delay and prefers an explicit setting over the environment', () => {
+    const env = { DSH_REMOTE_RECONNECT_REPLACED_RETRY_MS: '1200' }
+    expect(resolveConfig({}, env).reconnect.replacedRetryMs).toBe(1200)
+    expect(resolveConfig({ reconnect: { replacedRetryMs: 750 } }, env).reconnect.replacedRetryMs).toBe(750)
+    expect(() => resolveConfig({ reconnect: { replacedRetryMs: -1 } })).toThrow()
+    expect(resolveConfig({}, { DSH_REMOTE_RECONNECT_REPLACED_RETRY_MS: '' }).reconnect.replacedRetryMs).toBe(300_000)
+  })
+
+  it('merges legacy ACP command options without overriding per-backend settings', () => {
+    const config = resolveConfig({ acp: {
+      backend: 'cursor', command: 'legacy', args: ['--stdio'],
+      backends: [{ id: 'cursor', command: 'custom' }],
+    } })
+    expect(config.acp?.backends.filter(item => item.id === 'cursor')).toEqual([
+      { id: 'cursor', command: 'custom', args: ['--stdio'], enabled: true },
+    ])
   })
 
   it('rejects an inverted reconnect range', () => {

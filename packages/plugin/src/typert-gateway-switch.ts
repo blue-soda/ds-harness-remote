@@ -249,11 +249,6 @@ export class TypertGatewaySwitch {
       const rc1 = usesRc1Arity(open)
       this.runtime.openWireStream = (...callArgs: unknown[]) => {
         const endpoint = callArgs[0] as string
-        if (forwards(endpoint)) {
-          return rc1
-            ? Reflect.apply(open, this.runtime, callArgs) as Promise<AsyncIterable<unknown>>
-            : (open as CarrierOpen).call(this.runtime, endpoint, callArgs[1], callArgs[2] as AbortSignal)
-        }
         if (!this.routesToRemote(endpoint)) {
           return rc1
             ? Reflect.apply(open, this.runtime, callArgs) as Promise<AsyncIterable<unknown>>
@@ -502,7 +497,8 @@ function isRemoteCommandMethod(method: string): method is typeof REMOTE_COMMAND_
  * locally; a business error such as a denied permission is not.
  * @param error - rejection from the remote carrier.
  * @returns whether the local shell should answer the call instead.
- */function isUnansweredByPeer(error: unknown): boolean {
+ */
+function isUnansweredByPeer(error: unknown): boolean {
   // A wrapped carrier failure such as "Web RPC failed" often arrives with no code at
   // all, and refusing to fall back there would leave the local shell unanswered. The
   // warning emitted at the call site keeps the decision visible in DevTools.

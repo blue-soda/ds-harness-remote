@@ -35,8 +35,7 @@ const CLIENT_HOME = process.env.DSH_REMOTE_E2E_CLIENT ?? 'C:\\Workspace\\.dsh-re
 const HOST_PORT = Number(process.env.DSH_REMOTE_E2E_HOST_PORT ?? 63731)
 const CLIENT_PORT = Number(process.env.DSH_REMOTE_E2E_CLIENT_PORT ?? 63721)
 const NODE = process.env.DSH_NODE ?? 'C:\\Program Files\\nodejs\\node.exe'
-/** Run one side on a different dsh build: a published 
-ode_modules/@deepseek-ai/dsh/lib/bin.js, or another checkout. */
+/** Run one side on a different dsh build: a published node_modules/@deepseek-ai/dsh/lib/bin.js, or another checkout. */
 const HOST_ENTRY = process.env.DSH_REMOTE_E2E_HOST_ENTRY
 const CLIENT_ENTRY = process.env.DSH_REMOTE_E2E_CLIENT_ENTRY
 /** The window the plugin promises in `client-runtime.ts`; the timing assertions are built on it. */

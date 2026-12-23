@@ -305,6 +305,7 @@ function alternativeProviderHint(provider: OAuthProvider): string {
 
 function authorizationLabel(method: ServerCredentials['authorizationMethod']): string {
   if (method === 'host_registration_code') return 'Host registration code'
+  if (method === 'deepseek') return 'DeepSeek account'
   if (method === 'owned_device') return 'owned device'
   return 'account'
 }

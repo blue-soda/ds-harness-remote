@@ -72,7 +72,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install dependencies
@@ -81,8 +81,8 @@ jobs:
       - name: Build workspace packages
         run: pnpm --filter './packages/**' -r build
 
-      - name: Verify committed Host bundle
-        run: git diff --exit-code -- packages/plugin/dist/index.js
+      - name: Verify committed Host and browser bundles
+        run: git diff --exit-code -- packages/plugin/dist/index.js packages/plugin/dist/client.github.js
 
       - name: Check types
         run: pnpm -r check
@@ -114,7 +114,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install dependencies
@@ -149,7 +149,7 @@ jobs:
           mkdir -p artifacts/browser
           cd apps/browser
           zip -qr "$GITHUB_WORKSPACE/artifacts/browser/dsh-remote-browser-${GITHUB_SHA}.zip" \
-            manifest.json popup.html styles.css media dist
+            manifest.json popup.html styles.css _locales media dist
 
       - name: Upload browser extension
         uses: actions/upload-artifact@v7

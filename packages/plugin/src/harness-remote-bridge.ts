@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { HISTORY_PAGE_SIZES, historyPageSizes } from './history-policy.js'
+import { HISTORY_BUDGET_BYTES, HISTORY_PAGE_SIZES, historyPageSizes } from './history-policy.js'
 import type {
   HarnessApiTransferChunkParams,
   HarnessApiTransferCommitResult,
@@ -30,6 +30,11 @@ import { RpcError } from './rpc-router.js'
 import { collectRpcAttachments } from './rpc-binary-attachments.js'
 import type { LocalTypertGateway, TypertRpcResult } from './typert-gateway-contract.js'
 import { CodexWorkspaceBridge } from './codex-workspace-bridge.js'
+
+// Older Hosts only expose the Session header. Newer Hosts resolve both
+// persisted and live Sessions through the same scope as the native file RPC.
+export type WorkspaceRootResolver = (sessionId: string, signal: AbortSignal) =>
+  string | undefined | Promise<string | undefined>
 
 type PublishRemoteFrame = (
   event: 'harness.remote.frame' | 'harness.remote.stream.closed',
@@ -105,38 +110,19 @@ const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 const INLINE_TRANSFER_RESPONSE_BYTES = 2 * 1024 * 1024
 /** Envelope bytes a published stream event adds around the frame it carries. */
 const STREAM_FRAME_ENVELOPE_BYTES = 4 * 1024
-/** Envelope bytes an RPC response adds around the result it carries. */
-const RESPONSE_ENVELOPE_BYTES = 8 * 1024
-/**
- * Page sizes a history request steps down through when one page cannot cross the channel.
- *
- * 50 is the floor DSH itself uses for a page (`PAGE_MESSAGES`); the smaller steps exist for
- * sessions whose messages are individually huge, and 1 is the last chance before the page is
- * reported as unrepresentable over Remote.
- */
-/**
- * The one page-size ladder for every history path.
- *
- * Both the unary page and the `session/follow` opening snapshot walk it (through
- * {@link historyPageSizes}), so a size that was never measured is never hard-coded per path.
- * The ladder is the clamp: no page asks for more than its first step, so a first paint stays
- * cheap on every Session (a 500-message page can be several MiB and stall the client), and a
- * dense Session steps down only when the measured frame does not fit.
- */
 /** Workspace-file endpoints whose locator the Host resolves against the Session header cwd. */
 const WORKSPACE_FILE_ENDPOINTS = new Set(['workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/list'])
 /** Native reads that must be proven inside the Session workspace before dispatch. */
 const WORKSPACE_FILE_READ_ENDPOINTS = new Set(['workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/readAll', 'workspaceFiles/list'])
 const MAX_WORKSPACE_READ_BYTES = 4 * 1024 * 1024
-/** Largest window one page may ask for; the ladder's first step is the cap. */
 /** Unary endpoints whose single page has to fit in one secure message. */
-const REMOTE_HISTORY_CALL_ENDPOINTS = new Set(['session/page', 'session/history'])
+const REMOTE_HISTORY_CALL_ENDPOINTS = new Set(['session/page', 'session/events'])
 /** Stream endpoints whose opening page has to fit in one secure message frame. */
 const REMOTE_HISTORY_STREAM_ENDPOINTS = new Set(['session/follow'])
 /** How many sessions remember the page size that last fit. */
 const MAX_CACHED_HISTORY_PAGES = 64
 
-/** Fixed v0.1.2 Typert Remote subset exposed to authenticated peers. */
+/** Typert Remote endpoints exposed to authenticated peers. */
 export const HARNESS_REMOTE_ALLOWLIST = [
   '$events',
   '$events/result',
@@ -172,10 +158,14 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'session/canOpenWorkspacePath',
   'session/control',
   'session/create',
+  'session/events',
   'session/follow',
   'session/fork',
   'session/list',
   'session/modelCatalog',
+  'session/observeEvent',
+  'session/observeProjections',
+  'session/observeState',
   'session/page',
   'session/prompt',
   'session/projections',
@@ -184,7 +174,9 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'session/rename',
   'session/search',
   'session/selectModel',
+  'session/state',
   'session/updateQueue',
+  'session/wait',
   'sessionReferenceResolver/candidates',
   'settings/describe',
   'settings/mutate',
@@ -200,6 +192,7 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'workspaceFiles/readBytes',
   'workspaceFiles/readAll',
   'workspaceFiles/readRelated',
+  'workspaceFiles/search',
   'workspaceFiles/changes',
   'officeToPdf/render',
   'officeToPdf/generation',
@@ -218,7 +211,7 @@ export const HARNESS_REMOTE_ALLOWLIST = [
 
 const allowedEndpoints = new Set<string>(HARNESS_REMOTE_ALLOWLIST)
 
-/** Host-side adapter from the encrypted peer channel to the official alpha Gateway carrier. */
+/** Host-side adapter from the encrypted peer channel to the official Typert Gateway carrier. */
 export class HarnessRemoteBridge {
   private readonly streams = new Map<string, ActiveRemoteStream>()
   private readonly incomingTransfers = new Map<string, IncomingTransfer>()
@@ -235,8 +228,7 @@ export class HarnessRemoteBridge {
     private readonly harnessVersion?: string,
     private readonly terminal = new TerminalPolicy(() => false, "", new Map()),
     private readonly codexWorkspace?: CodexWorkspaceBridge,
-    /** Reads a Session's header cwd from the Host session service, when that service is present. */
-    private readonly sessionHeaderCwd?: (sessionId: string) => string | undefined,
+    private readonly workspaceRoot?: WorkspaceRootResolver,
   ) {}
 
   /**
@@ -281,14 +273,11 @@ export class HarnessRemoteBridge {
     const signal = AbortSignal.timeout(60_000)
     try {
       const nativePayload = normalizeWorkspaceRequestPayload(params.endpoint, params.payload, this.harnessVersion)
-      const guardedPayload = this.sessionHeaderCwd !== undefined && WORKSPACE_FILE_READ_ENDPOINTS.has(params.endpoint)
-        ? await this.assertNativeWorkspaceFileCall(params.endpoint, nativePayload, signal)
-        : nativePayload
       const nativeResult = REMOTE_HISTORY_CALL_ENDPOINTS.has(params.endpoint)
-        ? await this.dispatchHistoryPage(params.endpoint, guardedPayload, signal)
+        ? await this.dispatchHistoryPage(params.endpoint, nativePayload, signal)
         : params.endpoint === 'commands/execute'
           ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion)
-          : await this.dispatchWorkspaceFile(params.endpoint, guardedPayload, signal)
+          : await this.dispatchWorkspaceFile(params.endpoint, nativePayload, signal)
       const result = params.endpoint === 'directoryPicker/list' && needsDirectoryFallback(nativeResult)
         ? await this.directoryList(params.payload, signal)
         : nativeResult
@@ -342,40 +331,18 @@ export class HarnessRemoteBridge {
    * absolute path, `..`, or symlink must never leave the Session cwd.
    * @param endpoint - allowlisted native workspace read endpoint.
    * @param payload - original endpoint payload.
-   * @param signal - call lifetime.
+   * @param root - canonical root used by the Host's file service.
    * @returns the payload with a canonical, workspace-relative locator.
    */
-  private async assertNativeWorkspaceFileCall(endpoint: string, payload: unknown, signal: AbortSignal): Promise<unknown> {
-    const rootPayload = isRecord(payload) ? payload : {}
-    const args = requestArgs(payload)
-    const sessionId = typeof args.workspaceFileScopeId === 'string'
-      ? args.workspaceFileScopeId
-      : typeof args.sessionId === 'string'
-        ? args.sessionId
-        : typeof args.agentId === 'string' ? args.agentId : undefined
-    if (sessionId === undefined) {
-      throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace identifier is missing.')
-    }
-    const cwd = this.sessionHeaderCwd?.(sessionId)
-    if (cwd === undefined) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace is unavailable.')
-    let root: string
-    try {
-      root = await realpath(cwd)
-      if (!(await stat(root)).isDirectory()) throw new Error('not a directory')
-    } catch {
-      // Older Hosts and synthetic/test sessions may name a cwd that no longer
-      // exists. There is no workspace to prove containment against; leave the
-      // original payload to the Host so its own error path stays authoritative.
-      return payload
-    }
-    signal.throwIfAborted()
-
+  private async assertNativeWorkspaceFileCall(endpoint: string, payload: unknown, root: string): Promise<unknown> {
+    const location = workspaceFileLocation(payload)
+    if (!location) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace locator is missing.')
+    const { args, path } = location
     const options = isRecord(args.options) ? args.options : undefined
     const rawBaseFile = options !== undefined && 'baseFile' in options ? options.baseFile : args.baseFile
     if (rawBaseFile !== undefined && typeof rawBaseFile !== 'string') {
       throw new RpcError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.')
     }
-    const path = typeof args.path === 'string' ? args.path : '.'
     if (rawBaseFile !== undefined) {
       const baseCandidate = isAbsolute(rawBaseFile) ? resolve(rawBaseFile) : resolve(root, rawBaseFile)
       await this.verifyWorkspacePathContainment(root, baseCandidate, 'workspaceFiles/stat')
@@ -386,10 +353,7 @@ export class HarnessRemoteBridge {
       return payload
     }
     const safeRel = await this.verifyWorkspacePathContainment(root, path, endpoint)
-    const nextArgs: Record<string, unknown> = isRecord(rootPayload.args)
-      ? { ...rootPayload.args, path: safeRel }
-      : { ...rootPayload, path: safeRel }
-    return isRecord(rootPayload.args) ? { ...rootPayload, args: nextArgs } : nextArgs
+    return replaceWorkspaceFilePath(payload, safeRel)
   }
 
   private async verifyWorkspacePathContainment(root: string, path: string, endpoint: string): Promise<string> {
@@ -717,7 +681,7 @@ export class HarnessRemoteBridge {
         hasMore: value?.hasMore,
         bytes,
       })
-      if (bytes <= MAX_SECURE_MESSAGE_BYTES - RESPONSE_ENVELOPE_BYTES) {
+      if (bytes <= HISTORY_BUDGET_BYTES) {
         this.rememberHistoryPageSize(key, size)
         return wire
       }
@@ -762,36 +726,40 @@ export class HarnessRemoteBridge {
    * path misses, the original path is tried so a file created before the change still opens.
    */
   private async dispatchWorkspaceFile(endpoint: string, payload: unknown, signal: AbortSignal): Promise<TypertRpcResult> {
-    if (!WORKSPACE_FILE_ENDPOINTS.has(endpoint) || this.sessionHeaderCwd === undefined) {
+    if (!WORKSPACE_FILE_READ_ENDPOINTS.has(endpoint) || this.workspaceRoot === undefined) {
       return this.gateway.dispatch(endpoint, payload, signal)
     }
     const location = workspaceFileLocation(payload)
-    if (location === undefined) return this.gateway.dispatch(endpoint, payload, signal)
-    const headerCwd = this.sessionHeaderCwd(location.sessionId)
-    if (headerCwd === undefined) return this.gateway.dispatch(endpoint, payload, signal)
-    const liveCwd = await this.sessionWorkingDirectory(location.sessionId, signal)
-    if (liveCwd === undefined) return this.gateway.dispatch(endpoint, payload, signal)
-    const nextPath = rerootWorkspacePath(headerCwd, liveCwd, location.path)
-    if (nextPath === undefined || nextPath === location.path) return this.gateway.dispatch(endpoint, payload, signal)
-    const rewritten = replaceWorkspaceFilePath(payload, nextPath)
-    if (rewritten === payload) return this.gateway.dispatch(endpoint, payload, signal)
-    const rerooted = await this.gateway.dispatch(endpoint, rewritten, signal)
-    if (!workspaceFileMiss(endpoint, rerooted)) {
-      this.logger?.debug('workspace file path re-rooted', {
-        endpoint,
-        headerCwd,
-        liveCwd,
-        path: location.path,
-        nextPath,
-      })
-      return rerooted
+    if (location === undefined) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace locator is missing.')
+    const cwd = await this.workspaceRoot(location.sessionId, signal)
+    if (!cwd) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace is unavailable.')
+    const root = await realpath(cwd).catch(() => undefined)
+    if (!root) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace directory is unavailable.')
+    signal.throwIfAborted()
+
+    const { args } = location
+    const baseFile = isRecord(args.options) ? args.options.baseFile : args.baseFile
+    if (baseFile === undefined && isPathOutside(relative(root, resolve(root, location.path)))) {
+      throw new RpcError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.')
     }
-    this.logger?.debug('workspace file path re-root missed; using the original path', {
-      endpoint,
-      path: location.path,
-      nextPath,
-    })
-    return this.gateway.dispatch(endpoint, payload, signal)
+    if (WORKSPACE_FILE_ENDPOINTS.has(endpoint) && baseFile === undefined) {
+      const live = await this.sessionWorkingDirectory(location.sessionId, signal)
+      const next = live && rerootWorkspacePath(root, live, location.path)
+      if (next && next !== location.path) {
+        // Check the final locator, including any directory introduced by the projection.
+        const rewritten = replaceWorkspaceFilePath(payload, next)
+        const guarded = await this.assertNativeWorkspaceFileCall(endpoint, rewritten, root).catch(error => {
+          if (error instanceof RpcError && error.code === 'WORKSPACE_PATH_DENIED') return undefined
+          throw error
+        })
+        if (guarded !== undefined) {
+          const result = await this.gateway.dispatch(endpoint, guarded, signal)
+          if (!workspaceFileMiss(endpoint, result)) return result
+        }
+      }
+    }
+    const original = await this.assertNativeWorkspaceFileCall(endpoint, payload, root)
+    return this.gateway.dispatch(endpoint, original, signal)
   }
 
   /** Read the Session's live working directory from its projections, cached briefly. */
@@ -965,22 +933,26 @@ function requestedMaxMessages(payload: unknown): number | undefined {
 }
 
 /** Session id and path carried by a workspace-file call, in any of the wire shapes DSH has used. */
-function workspaceFileLocation(payload: unknown): { sessionId: string; path: string } | undefined {
+function workspaceFileLocation(payload: unknown): {
+  sessionId: string
+  path: string
+  args: Record<string, unknown>
+} | undefined {
   if (!isRecord(payload)) return undefined
   if (Array.isArray(payload.args)) {
     if (payload.args.length >= 2 && typeof payload.args[0] === 'string' && typeof payload.args[1] === 'string') {
-      return { sessionId: payload.args[0], path: payload.args[1] }
+      return { sessionId: payload.args[0], path: payload.args[1], args: { options: payload.args[2] } }
     }
     const first = payload.args[0]
-    if (isRecord(first)) return workspaceFileLocation(first)
-    return undefined
+    if (!isRecord(first)) return undefined
+    return workspaceFileLocation({ args: first })
   }
   const candidate = isRecord(payload.args) ? payload.args : isRecord(payload.request) ? payload.request : payload
-  const sessionId = [candidate.workspaceFileScopeId, candidate.workspaceFileScope, candidate.sessionId]
+  const sessionId = [candidate.workspaceFileScopeId, candidate.workspaceFileScope, candidate.sessionId, candidate.agentId]
     .find(value => typeof value === 'string' && value.length > 0)
   const path = candidate.path
   if (typeof sessionId !== 'string' || typeof path !== 'string' || path.length === 0) return undefined
-  return { sessionId, path }
+  return { sessionId, path, args: candidate }
 }
 
 /** Rewrite the path in the same wire shape {@link workspaceFileLocation} read it from. */
@@ -1121,7 +1093,7 @@ function requiresWorkspaceChangePath(version: string | undefined): boolean {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
   if (match === null) return false
   return Number(match[1]) === 0
-    && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) === 2)
+    && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) >= 2)
 }
 
 async function dispatchCommandForHost(

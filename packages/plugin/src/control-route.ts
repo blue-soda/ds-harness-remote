@@ -13,6 +13,11 @@ export const STATUS_STREAM_PATH = `${CONTROL_RPC_PREFIX}/${STATUS_STREAM_ENDPOIN
 const ENDPOINT_SEGMENT_PATTERN = /^[A-Za-z0-9_$.-]+$/
 const INVALID_REQUEST_RPC_ID = 'invalid-request'
 
+interface ControlPeer {
+  principal: { kind: string }
+  signal: AbortSignal
+}
+
 interface HostConnectionHandleLike {
   requestRejection?(request: { headers: IncomingHttpHeaders }): number | undefined
   rpc: {
@@ -28,7 +33,8 @@ export interface HostWebServerLike {
   register(route: {
     kind: 'prefix'
     path: string
-    handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>
+    auth?: 'required'
+    handler(req: IncomingMessage, res: ServerResponse, peer?: ControlPeer): void | Promise<void>
   }): () => void | Promise<void>
 }
 
@@ -50,17 +56,33 @@ export function registerControlRoute(
   webServer?: HostWebServerLike,
   statusStream?: ControlStatusStreamLike,
 ): () => Promise<void> {
-  if (webServer !== undefined && connection.requestRejection !== undefined) {
+  // DSH 0.3 authenticates the request before dispatch and passes the admitted
+  // Peer to the route. Shared sessions must never configure the local device.
+  const usesPeers = 'admit' in connection
+  if (webServer !== undefined && (usesPeers || connection.requestRejection !== undefined)) {
     const dispose = webServer.register({
       kind: 'prefix',
       path: CONTROL_RPC_PREFIX,
-      handler: (req, res) => handleControlRequest(connection, handler, req, res, statusStream),
+      auth: 'required',
+      handler: (req, res, peer) => {
+        if (usesPeers && (peer?.principal.kind !== 'owner' || peer.signal.aborted)) {
+          return writeText(res, 403, 'forbidden')
+        }
+        if (peer) {
+          const disconnect = () => { res.destroy() }
+          peer.signal.addEventListener('abort', disconnect, { once: true })
+          res.once('close', () => peer.signal.removeEventListener('abort', disconnect))
+        }
+        return handleControlRequest(connection, handler, req, res, statusStream, peer?.signal)
+      },
     })
     return async () => {
       statusStream?.close()
       await dispose()
     }
   }
+
+  if (usesPeers) throw new Error('Remote control requires the DSH WebServer for peer authentication')
 
   // A plain RPC channel owns POST only, so the browser falls back to unary
   // status reads on hosts that do not expose the Web server route.
@@ -75,6 +97,7 @@ async function handleControlRequest(
   req: IncomingMessage,
   res: ServerResponse,
   statusStream?: ControlStatusStreamLike,
+  peerSignal?: AbortSignal,
 ): Promise<void> {
   const rejection = connection.requestRejection?.(req)
   if (rejection !== undefined) {
@@ -124,7 +147,8 @@ async function handleControlRequest(
   }
 
   try {
-    const result = await handler(endpoint, message.payload, requestSignal(req))
+    const signal = requestSignal(req)
+    const result = await handler(endpoint, message.payload, peerSignal ? AbortSignal.any([signal, peerSignal]) : signal)
     writeJson(res, 200, fullResponse(message.rpcId, result))
   } catch (error) {
     writeText(res, 500, `handler failure: ${String(error)}`)

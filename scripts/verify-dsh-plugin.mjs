@@ -11,6 +11,9 @@ const componentManifest = JSON.parse(readFileSync(join(root, 'dsh-plugin.json'),
 const pluginComponentManifest = JSON.parse(readFileSync(join(root, 'packages/plugin/dsh-plugin.json'), 'utf8'))
 
 assert.equal(manifest.name, '@blue-soda/dsh-remote', 'root package must use the canonical DSH installation id')
+for (const key of ['version', 'dsh', 'peerDependencies', 'peerDependenciesMeta', 'dependencies', 'optionalDependencies']) {
+  assert.deepEqual(pluginManifest[key], manifest[key], `GitHub and npm plugin ${key} must match`)
+}
 assert.equal(pluginManifest.name, manifest.name, 'root and npm plugin package ids must stay unified')
 assert.equal(componentManifest.name, manifest.name, 'root Component manifest must use the canonical plugin id')
 assert.equal(pluginComponentManifest.name, pluginManifest.name, 'npm Component manifest must use the canonical plugin id')
@@ -32,7 +35,7 @@ assert.equal(pluginManifest.license, manifest.license, 'root and npm package lic
 assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml', 'root package must declare a DSH bundle patch')
 assert.equal(manifest.dsh?.client?.platform, 'web', 'root package must declare its browser client face')
 assert.ok(
-  manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-settings-plugins'),
+  manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-plugin-manager'),
   'root browser client must load after the official plugin settings surface',
 )
 assert.equal(manifest.main, './index.js', 'root package must expose a prebuilt Host entry at package root')
@@ -66,7 +69,12 @@ for (const file of [
   assert.ok(existsSync(join(root, file)), `DSH plugin artifact is missing: ${file}`)
 }
 
+for (const id of manifest.dsh.client.inject) {
+  const dependency = JSON.parse(readFileSync(join(root, 'node_modules', id, 'package.json'), 'utf8'))
+  assert.ok(dependency.dsh?.client, `${id} must provide a DSH client module`)
+}
 const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
+assert.equal(patch, readFileSync(join(root, 'packages/plugin/cordis.patch.yml'), 'utf8'), 'bundle patches must match')
 assert.match(patch, /^\s*- id:\s*ds-harness-remote\s*$/m, 'root patch must use the canonical Cordis instance id')
 assert.match(
   patch,

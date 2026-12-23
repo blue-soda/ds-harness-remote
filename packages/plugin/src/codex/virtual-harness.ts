@@ -490,6 +490,7 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
         case 'session/create': return business(await this.createSession(requestArg(args), signal))
         case 'session/fork': return business(await this.forkSession(requestArg(args), signal))
         case 'session/history': return business(await this.sessionHistory(requestArg(args), signal))
+        case 'session/events':
         case 'session/page': return business(await this.sessionPage(requestArg(args), signal))
         case 'session/prompt': return business(await this.prompt(requestArg(args), signal))
         case 'session/cancel': return business(await this.cancel(requestArg(args), signal))
@@ -1633,7 +1634,7 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
       throughSeq: optionalInteger(request.throughSeq),
       maxMessages: optionalPositiveInteger(request.maxMessages),
     }, signal)
-    return success({ records: page.records, hasMore: page.hasMore })
+    return success({ records: page.records, hasMore: page.hasMore, cursor: page.cursor })
   }
 
   private activeTurnId(threadId: string): string | undefined {

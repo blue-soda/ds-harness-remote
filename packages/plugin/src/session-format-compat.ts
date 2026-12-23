@@ -1,7 +1,7 @@
 export type SessionFormatCompatibility = 'legacy-to-v3'
 
 export function normalizeLegacySessionGatewayValue(endpoint: string, value: unknown): unknown {
-  if (endpoint === 'session/page') return normalizePage(value)
+  if (endpoint === 'session/page' || endpoint === 'session/events') return normalizePage(value)
   if (endpoint === 'session/follow') return normalizeFollowFrame(value)
   return value
 }

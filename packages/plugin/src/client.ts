@@ -95,7 +95,7 @@ interface RemoteStatus {
   hostAuthorizationAvailable: boolean
   /** True while the plugin is exchanging DSH's credential for this device's Server credentials. */
   authorizing?: boolean
-  /** Whether DSH holds a DeepSeek session, so an unauthorized card knows a sign-in is under way. */
+  /** Whether DSH holds a DeepSeek session, independent of Remote authorization. */
   hasDeepSeekSession?: boolean
   host?: {
     deviceId?: string
@@ -318,7 +318,7 @@ interface PluginSettingsView {
 }
 
 interface PluginAssociation {
-  method: 'account' | 'host_registration_code' | 'owned_device'
+  method: 'account' | 'deepseek' | 'host_registration_code' | 'owned_device'
   account?: string
 }
 
@@ -1813,12 +1813,6 @@ window.__ModuleLoader__.load({
     }): unknown {
       const { t } = props
       const [open, setOpen] = React.useState(false)
-  // Opening the card re-reads the settings: that read is what reconciles with DSH's session, and the card stays mounted
-  // between openings, so a mount-only read would miss a DSH sign-in or sign-out that happened meanwhile.
-  React.useEffect(() => {
-    if (!open) return
-    void props.control('settings.get').catch(() => undefined)
-  }, [open])
       const [status, setStatus] = React.useState<RemoteStatus | undefined>(undefined)
       const [devices, setDevices] = React.useState<RemoteDevice[]>([])
       const [selectedHost, setSelectedHost] = React.useState<RemoteDevice | undefined>(undefined)
@@ -1859,8 +1853,6 @@ window.__ModuleLoader__.load({
       const codexWorkspaceListId = 'dsh-remote-codex-workspace-list'
       const [busy, setBusy] = React.useState(false)
       const [needsAuthorization, setNeedsAuthorization] = React.useState(false)
-      // Sticky once true: a refresh that reads the old "not stored" answer must not flash the sign-in view.
-      const authorizedOnce = React.useRef(false)
       /**
        * Whether the local credential check has answered yet.
        *
@@ -2013,7 +2005,6 @@ window.__ModuleLoader__.load({
               setBusy(true)
               setError(undefined)
               setQrExpired(false)
-              authorizedOnce.current = true
               setNeedsAuthorization(false)
               try {
                 const [nextDevices, nextStatus] = await Promise.all([
@@ -2192,23 +2183,17 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setNotice(undefined)
         setError(undefined)
-        // The refresh button is also the way back for a Codex connection that failed while its account could not be
-        // reached: re-writing the settings as they stand makes the Host start it again, which is how enabling the
-        // proxy takes effect without restarting DSH. A switched-off Codex is left alone - that is a choice, not a
-        // failure to retry.
-        void props.control<PluginSettingsView>('settings.get')
-          .then(async view => {
-            if (view.config.codex?.enabled === false) return
-            if (view.codexStatus?.available === true) return
-            await props.control<PluginSettingsView>('settings.codex.set', { enabled: true })
-          })
-          .catch(() => undefined)
+        // Reconcile with the current DSH account before reading status. The
+        // exchange runs in the background and reports its own authorizing flag.
+        const view = await props.control<PluginSettingsView>('settings.get').catch(() => undefined)
+        if (view && view.config.codex?.enabled !== false && view.codexStatus?.available !== true) {
+          void props.control('settings.codex.set', { enabled: true }).catch(() => undefined)
+        }
         try {
           const nextStatus = await props.control<RemoteStatus>('status')
           setStatus(nextStatus)
           if (!nextStatus.available) {
             setDevices([])
-            authorizedOnce.current = true
             setNeedsAuthorization(false)
             setAuthorizationResolved(true)
             setSelectedHost(undefined)
@@ -2235,7 +2220,6 @@ window.__ModuleLoader__.load({
           } catch {
             // A Host without this endpoint keeps the old order: the Host list
             // first, corrected by the device query's outcome.
-            authorizedOnce.current = true
             setNeedsAuthorization(false)
           } finally {
             setAuthorizationResolved(true)
@@ -2243,12 +2227,8 @@ window.__ModuleLoader__.load({
           try {
             const nextDevices = await props.control<RemoteDevice[]>('devices')
             setDevices(nextDevices)
-            // A successful read is not proof of authorization — `devices` answers
-            // with an empty list while the local credential is unusable, which is
-            // the state a fresh device is in. Only apply that rule when the Host
-            // answered the local-credential question; without it (an older Host)
-            // the device query stays the only signal, as it always was.
-            if (!authorizedOnce.current && storedLocally !== undefined) setNeedsAuthorization(authorizationStillNeeded(storedLocally, nextDevices.length))
+            // Older Hosts may return an empty list even without a credential.
+            if (storedLocally !== undefined) setNeedsAuthorization(authorizationStillNeeded(storedLocally, nextDevices.length))
             if (selectedHost !== undefined) {
               const nextSelectedHost = nextDevices.find(device => device.deviceId === selectedHost.deviceId)
               if (nextSelectedHost === undefined) {
@@ -2271,7 +2251,6 @@ window.__ModuleLoader__.load({
             // stored credential has gone stale), and being signed out is not an error to report. The panel asks
             // for the sign-in the user can act on instead of describing what failed.
             setDevices([])
-            authorizedOnce.current = false
             setNeedsAuthorization(true)
             setSelectedHost(undefined)
             setWorkspaces([])
@@ -2308,20 +2287,6 @@ window.__ModuleLoader__.load({
         setShowAllCodexWorkspaces(false)
         setOpen(true)
         await refreshRemote()
-          // Opening waits for the automatic authorization the way a clicked sign-in does: the settings read only starts it,
-          // so read the device back for up to ten seconds - bounded, inside this action, not a standing poll.
-for (let attempt = 0; attempt < 10; attempt++) {
-            const list = await props.control<RemoteDevice[]>('devices').catch(() => undefined)
-            if (list !== undefined) {
-              setDevices(list)
-              authorizedOnce.current = true
-              setNeedsAuthorization(false)
-              setAuthorizationResolved(true)
-              await refreshRemote()
-              return
-            }
-            await new Promise(resolve => { setTimeout(resolve, 1_000) })
-           }
       }
 
       React.useEffect(() => {
@@ -2377,40 +2342,27 @@ for (let attempt = 0; attempt < 10; attempt++) {
         setError(undefined)
       }
 
-      /**
-       * Ask the Host to sign this device in with the DSH DeepSeek account.
-       *
-       * A signed-out DSH has no grant to lend, so the Host starts the official
-       * browser authorization instead and hands back the page to open.
-       */
-
-      // An unauthorized card with a DSH session is waiting for the automatic authorization, not idle: say "signing in".
-  const signingIn = busy || status?.authorizing === true || (needsAuthorization && status?.hasDeepSeekSession === true)
-
-  // While the card says "signing in", read the state a few times so the successful authorization is noticed without
-  // a standing poll: at most five tries, one second apart, stopping as soon as the device is authorized.
-  React.useEffect(() => {
-    if (!signingIn) return
-    let tries = 0
-    const timer = window.setInterval(() => {
-      tries += 1
-      void (async () => {
-        const next = await props.control<RemoteStatus>('status').catch(() => undefined)
-        if (next !== undefined) setStatus(next)
-        const list = await props.control<RemoteDevice[]>('devices').catch(() => undefined)
-        if (list !== undefined) {
+      // A DSH session can outlive a failed exchange. Leave retry available
+      // once Remote stops authorizing, even if DSH is still signed in.
+      const signingIn = busy || status?.authorizing === true
+      React.useEffect(() => {
+        if (!open || !needsAuthorization || signingIn || !status?.hasDeepSeekSession) return
+        // The status stream also covers exchanges that finish after refresh.
+        // Recheck credentials before accepting an empty list of other Hosts.
+        let active = true
+        void (async () => {
+          const local = await props.control<{ stored: boolean }>('authorization.local')
+          if (!active || !local.stored) return
+          const list = await props.control<RemoteDevice[]>('devices')
+          if (!active) return
           setDevices(list)
-          authorizedOnce.current = true
           setNeedsAuthorization(false)
           setAuthorizationResolved(true)
-        }
-      })()
-      if (tries >= 5) window.clearInterval(timer)
-    }, 1_000)
-    return () => window.clearInterval(timer)
-  }, [signingIn])
+        })().catch(reason => { if (active) setError(remoteErrorMessage(reason, t)) })
+        return () => { active = false }
+      }, [open, needsAuthorization, signingIn, status?.hasDeepSeekSession])
 
-  const requestDeepSeekSignIn = async (): Promise<{ pending: boolean; authorizeUrl?: string }> => {
+      const requestDeepSeekSignIn = async (): Promise<{ pending: boolean; authorizeUrl?: string }> => {
         const transport = (globalThis as typeof globalThis & {
           __DSH_TRANSPORT__?: { streamBaseUrl?: string }
         }).__DSH_TRANSPORT__
@@ -2480,7 +2432,6 @@ for (let attempt = 0; attempt < 10; attempt++) {
           }
           setDevices(await props.control<RemoteDevice[]>('devices'))
           setStatus(await props.control<RemoteStatus>('status'))
-          authorizedOnce.current = true
           setNeedsAuthorization(false)
           setAuthorizationResolved(true)
           // A message about a previous sign-out must not outlive a successful
@@ -2527,7 +2478,6 @@ for (let attempt = 0; attempt < 10; attempt++) {
       await props.control('client.device.revoke')
       // The device is gone from the account, so the panel goes back to asking for authorization.
       setDevices([])
-      authorizedOnce.current = false
       setNeedsAuthorization(true)
       setStatus(await props.control<RemoteStatus>('status'))
     } catch (reason) {
@@ -2546,7 +2496,6 @@ for (let attempt = 0; attempt < 10; attempt++) {
         try {
           await props.control('settings.logout')
           setDevices([])
-          authorizedOnce.current = false
           setNeedsAuthorization(true)
           setQrSession(undefined)
           setQrExpired(false)
@@ -2752,9 +2701,12 @@ for (let attempt = 0; attempt < 10; attempt++) {
                         }, loginServerUrl)),
                     React.createElement('button', {
                       type: 'button',
-                      disabled: busy || signingIn || loginServerUrl.trim() === '',
+                      disabled: signingIn || loginServerUrl.trim() === '',
                       onClick: () => void signInClient(),
                     }, t(signingIn ? 'signingIn' : 'deepseekSignIn')),
+                    !signingIn && status?.hasDeepSeekSession && error === undefined
+                      ? React.createElement('p', { className: 'dshRemoteError', role: 'alert' }, t('deepseekSignInTimeout'))
+                      : null,
                     awaitingDeepSeek ? React.createElement('p', { className: 'dshRemoteServiceAddress' },
                       t(pendingAuthorizeUrl === undefined ? 'deepseekSignInRequesting' : 'deepseekSignInWaiting'),
                       pendingAuthorizeUrl === undefined ? null : React.createElement('a', {
@@ -3740,16 +3692,12 @@ function CodexConnectionDetails(props: {
           preferredQrProvider: defaultQrProvider,
         }),
       }, RemoteWorkspaceAction))
-      // rc.1 Plugins-page configuration surfaces. `plugins.item` is reserved
-      // for the official settings companion packages (the Plugins page renders
-      // its registrants inside the Official group, so a third-party card there
-      // reads as an official plugin) — a bundle's configuration belongs in the
-      // two config slots below instead.
+      // The plugin manager looks up third-party configuration by the installed package name.
       // Row-scoped: keyed `<package>#<row id>` from the bundle's own patch
       // (`cordis.patch.yml` row `ds-harness-remote`).
       ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
         name: 'plugins.row.config',
-        key: 'ds-harness-remote#ds-harness-remote',
+        key: clientModuleId + '#ds-harness-remote',
         locale: localeNamespace,
         inject: () => ({ control, statusFeed }),
       }, RemotePluginOptions))
@@ -3757,7 +3705,7 @@ function CodexConnectionDetails(props: {
       // package name.
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
         name: 'plugins.bundle.config',
-        key: 'ds-harness-remote',
+        key: clientModuleId,
         locale: localeNamespace,
         inject: () => ({ control, statusFeed }),
       }, RemotePluginOptions))

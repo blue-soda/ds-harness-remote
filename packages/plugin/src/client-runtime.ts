@@ -650,14 +650,6 @@ export class ClientModeRuntime {
     this.remoteReconnectRun += 1
   }
 
-  /**
-   * Switch whether this machine accepts control.
-   *
-   * Turning it off takes the Host connection away and tells the Server to refuse a new one, while the
-   * account sign-in, the device identity and the client half stay exactly as they are - so the device
-   * remains signed in and can still control other machines, and turning control back on reconnects
-   * without another sign-in.
-   */
   /** Re-read this device's credentials from disk, so a sign-in is picked up without a restart. */
   reloadCredentials(): void {
     this.server.reloadCredentials()
@@ -671,9 +663,17 @@ export class ClientModeRuntime {
 
   /** How this device was authorized, so a DSH sign-out only clears a DeepSeek grant. */
   async authorizationMethod(): Promise<string | undefined> {
-    return (await this.server.currentAuthorization())?.method
+    return this.server.storedAuthorizationMethod()
   }
 
+  /**
+   * Switch whether this machine accepts control.
+   *
+   * Turning it off takes the Host connection away and tells the Server to refuse a new one, while the
+   * account sign-in, the device identity and the client half stay exactly as they are - so the device
+   * remains signed in and can still control other machines, and turning control back on reconnects
+   * without another sign-in.
+   */
   async setHostAuthorization(enabled: boolean): Promise<unknown> {
     if (this.host === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'This plugin is not running as a Host.')
     if (!enabled) {

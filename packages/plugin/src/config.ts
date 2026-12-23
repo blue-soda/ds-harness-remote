@@ -2,39 +2,11 @@ import { hostname } from 'node:os'
 import type { Volatile, VolatileSnapshot } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
+import type { Config as PluginConfig } from '../public.js'
 
 export { DEFAULT_REMOTE_SERVER_URL } from './defaults.js'
 
-export interface Config {
-  enabled?: boolean
-  /**
-   * Accepted and ignored, for older seeds: a device has one identity now, and whether it accepts control is
-   * the control switch's business. Kept in the type so a typed seed written before the change still compiles.
-   */
-  role?: 'host' | 'client' | 'both'
-  serverUrl?: string
-  deviceName?: string
-  terminal?: { enabled?: boolean }
-  hostControl?: { enabled?: boolean; paused?: boolean }
-  loopback?: { ports?: number[] }
-  forceRelay?: boolean
-  logLevel?: 'debug' | 'info' | 'warn' | 'error'
-  reconnect?: boolean | {
-    initialDelayMs?: number
-    maxDelayMs?: number
-    /** How long a connection displaced by another instance waits before retrying. */
-    replacedRetryMs?: number
-    jitter?: number
-  }
-  /** Optional Codex domain carried by the existing authenticated Remote Plugin. */
-  codex?: {
-    enabled?: boolean
-    binary?: string
-    /** Expose Threads outside every Codex project through a "默认工作区" Workspace. */
-    showUnprojectedSessions?: boolean
-  }
-  acp?: { enabled?: boolean; backends?: Array<{ id:string; enabled?: boolean; command?: string; args?: string[]; cwd?: string }>; backend?: string; command?: string; args?: string[]; cwd?: string }
-}
+export type Config = PluginConfig
 
 export interface ResolvedCodexConfig {
   enabled: boolean
@@ -60,7 +32,10 @@ export interface ResolvedConfig {
   hostControl?: { enabled: boolean; paused: boolean }
   loopback: { ports: number[] }
   codex: ResolvedCodexConfig
-  acp?: { enabled: boolean; backends: Array<{ id:string; enabled:boolean; command:string; args:string[]; cwd?:string }> }
+  acp?: {
+    enabled: boolean
+    backends: Array<{ id: string; enabled: boolean; command: string; args: string[]; cwd?: string }>
+  }
 }
 
 /** The entry's volatile Cordis config: one stable reference for the whole section. */
@@ -94,6 +69,7 @@ const entryConfigSchema = s.object({
       initialDelayMs: s.number(),
       maxDelayMs: s.number(),
       jitter: s.number(),
+      replacedRetryMs: s.number(),
     }),
   ]),
   codex: s.object({
@@ -101,7 +77,20 @@ const entryConfigSchema = s.object({
     binary: s.string(),
     showUnprojectedSessions: s.boolean(),
   }),
-  acp: s.object({ enabled: s.boolean(), backends: s.array(s.object({ id:s.string(), enabled:s.boolean(), command:s.string(), args:s.array(s.string()), cwd:s.string() })) }),
+  acp: s.object({
+    enabled: s.boolean(),
+    backends: s.array(s.object({
+      id: s.string(),
+      enabled: s.boolean(),
+      command: s.string(),
+      args: s.array(s.string()),
+      cwd: s.string(),
+    })),
+    backend: s.string(),
+    command: s.string(),
+    args: s.array(s.string()),
+    cwd: s.string(),
+  }),
 })
 
 /**
@@ -119,18 +108,28 @@ export function withVolatileSchema<T>(schema: T): T {
 
 export const Config: s<Config> = withVolatileSchema(entryConfigSchema) as unknown as s<Config>
 
+const retryDelay = z.number().int().positive().max(2_147_483_647)
 const reconnectSchema = z.union([
   z.boolean(),
   z.object({
     initialDelayMs: z.number().int().min(100).max(60_000).optional(),
     maxDelayMs: z.number().int().min(1_000).max(300_000).optional(),
+    replacedRetryMs: retryDelay.optional(),
     jitter: z.number().min(0).max(1).optional(),
   }).strict(),
 ])
 
+const backendId = z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,31}$/i)
+const acpCommand = z.object({
+  enabled: z.boolean().optional(),
+  command: z.string().trim().min(1).max(4096).optional(),
+  args: z.array(z.string().max(4096)).max(32).optional(),
+  cwd: z.string().max(4096).optional(),
+}).strict()
+
 const configSchema = z.object({
   enabled: z.boolean().optional(),
-  // Older patches - including the plugin's own shipped `cordis.patch.yml` - seed `role`. It means nothing
+  // Older patches seed `role`. It means nothing
   // now: a device has one identity and the control switch decides whether it accepts control. It must stay
   // *accepted* all the same, or upgrading would fail to activate the plugin on every existing installation.
   role: z.enum(['host', 'client', 'both']).optional(),
@@ -147,8 +146,32 @@ const configSchema = z.object({
     binary: z.string().trim().min(1).max(4096).optional(),
     showUnprojectedSessions: z.boolean().optional(),
   }).strict().optional(),
-  acp: z.object({ enabled:z.boolean().optional(), backends:z.array(z.object({ id:z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,31}$/i), enabled:z.boolean().optional(), command:z.string().trim().min(1).max(4096).optional(), args:z.array(z.string().max(4096)).max(32).optional(), cwd:z.string().max(4096).optional() }).strict()).max(12).optional(), backend:z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,31}$/i).optional(), command:z.string().trim().min(1).max(4096).optional(), args:z.array(z.string().max(4096)).max(32).optional(), cwd:z.string().max(4096).optional() }).strict().optional(),
+  acp: acpCommand.extend({
+    backends: z.array(acpCommand.extend({ id: backendId })).max(12).optional(),
+    backend: backendId.optional(),
+  }).optional(),
 }).strict()
+
+function resolveAcp(config: Config['acp']): NonNullable<ResolvedConfig['acp']> {
+  const defaults = new Map([['codex', 'codex'], ['cursor', 'agent'], ['kimi', 'kimi']])
+  const ids = new Set([...defaults.keys(), ...(config?.backends?.map(item => item.id) ?? [])])
+  if (config?.backend) ids.add(config.backend)
+  return {
+    enabled: config?.enabled ?? true,
+    backends: Array.from(ids, id => {
+      const backend = config?.backends?.find(item => item.id === id)
+      const legacy = config?.backend === id ? config : undefined
+      const cwd = backend?.cwd ?? legacy?.cwd
+      return {
+        id,
+        enabled: backend?.enabled ?? legacy?.enabled ?? true,
+        command: backend?.command ?? legacy?.command ?? defaults.get(id) ?? id,
+        args: backend?.args ?? legacy?.args ?? ['acp'],
+        ...(cwd ? { cwd } : {}),
+      }
+    }),
+  }
+}
 
 export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
   const parsed = configSchema.parse(input)
@@ -180,10 +203,8 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
       // minutes - well outside the Server's 40-65 s reap window - and then tries again, taking over as soon
       // as that instance leaves. Giving up for good is how the device stayed offline after the winner left.
       // The fixture matrix needs a short interval to watch a standby take over, so an operator can override it.
-      replacedRetryMs: (reconnect as { replacedRetryMs?: number }).replacedRetryMs
-        ?? (Number.isFinite(Number(env.DSH_REMOTE_RECONNECT_REPLACED_RETRY_MS))
-          ? Number(env.DSH_REMOTE_RECONNECT_REPLACED_RETRY_MS)
-          : 300_000),
+      replacedRetryMs: reconnect.replacedRetryMs
+        ?? retryDelay.catch(300_000).parse(Number(env.DSH_REMOTE_RECONNECT_REPLACED_RETRY_MS)),
     },
     codex: {
       // Off by default (2026-10-14). Carrying another agent's workspaces is a capability the user opts into, not
@@ -194,13 +215,13 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
       binary: parsed.codex?.binary ?? 'codex',
       showUnprojectedSessions: parsed.codex?.showUnprojectedSessions ?? true,
     },
-    acp: { enabled: parsed.acp?.enabled ?? true, backends: [...new Set(['codex','cursor','kimi',...(parsed.acp?.backends?.map(item => item.id) ?? [])])].map(id => { const d = parsed.acp?.backends?.find(x => x.id === id); const legacy = parsed.acp?.backend === id ? parsed.acp : undefined; return { id, enabled: d?.enabled ?? legacy?.enabled ?? true, command: d?.command ?? legacy?.command ?? ({codex:'codex',cursor:'agent',kimi:'kimi'} as Record<string,string>)[id] ?? id, args: d?.args ?? legacy?.args ?? ['acp'], ...(d?.cwd ?? legacy?.cwd ? { cwd: d?.cwd ?? legacy?.cwd } : {}) } }) },
+    acp: resolveAcp(parsed.acp),
   }
 }
 
 export function normalizeServerUrl(value: string): string {
   const url = new URL(value)
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1'
+  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
   if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
     throw new TypeError('serverUrl must use HTTPS (HTTP is allowed only for localhost)')
   }

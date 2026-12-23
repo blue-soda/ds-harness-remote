@@ -14,6 +14,22 @@ afterEach(async () => {
 })
 
 describe('HostServerApi', () => {
+  it('keeps the DeepSeek sign-in source after restart without storing the grant', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-server-grant-'))
+    directories.push(directory)
+    const store = new ServerCredentialStore(directory)
+    const identity = hostIdentity()
+    const api = new HostServerApi('https://example.org', store, async input =>
+      json(String(input).endsWith('/register') ? tokens() : {
+        token: 'web-account-token-value', expiresAt: Date.now() + 600_000,
+        account: 'owner@example.org', profile: {}, isAdmin: false,
+      }))
+    await api.authorizeWithDeepSeek(identity, 'temporary-platform-grant')
+    api.reloadCredentials()
+    expect(await api.storedAuthorizationMethod()).toBe('deepseek')
+    expect(await readFile(join(directory, 'server-credentials.json'), 'utf8')).not.toContain('temporary-platform-grant')
+  })
+
   it('starts a GitHub QR login through the provider-aware Server endpoint', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-server-github-qr-'))
     directories.push(directory)

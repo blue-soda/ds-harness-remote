@@ -60,6 +60,37 @@ describe('Cordis plugin lifecycle', () => {
     await ctx.fiber.dispose()
   })
 
+  it('resolves a DeepSeek account service that starts after the desktop carrier', async () => {
+    const dshHome = await mkdtemp(join(tmpdir(), 'dsh-remote-late-account-'))
+    directories.push(dshHome)
+    vi.stubEnv('DSH_HOME', dshHome)
+    const ctx = new Context()
+    const handlers: ControlHandler[] = []
+    const config = { serverUrl: 'http://127.0.0.1:63701', hostControl: { enabled: false } }
+    ctx.provide('settings', settings(config))
+    ctx.provide('apiProxy', apiProxy())
+    ctx.provide('typertGateway', typertGateway())
+    ctx.provide('connection', capturingConnection(handlers))
+    const fiber = await ctx.plugin(remotePlugin, config)
+    try {
+      await vi.waitFor(() => expect(ctx.dshRemoteClient.status().identityReady).toBe(true))
+      const getPlatformSession = vi.fn(async () => null)
+      const startSignIn = vi.fn(async () => ({ attempt: { authorizeUrl: 'https://platform.example/login' } }))
+      ctx.provide('deepseekAccount', { getPlatformSession, startSignIn } as never)
+      const signal = new AbortController().signal
+      await handlers[0]!('settings.get', {}, signal)
+      expect(getPlatformSession).toHaveBeenCalledOnce()
+      const response = await handlers[0]!('settings.configure', {
+        serverUrl: config.serverUrl, provider: 'deepseek', loginSource: 'desktop',
+      }, signal)
+      expect(response).toMatchObject({ ok: true, value: { status: 'deepseek-sign-in-required' } })
+      expect(startSignIn).toHaveBeenCalledOnce()
+    } finally {
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('waits for Desktop connection before activating even when ApiProxy is ready', async () => {
     const dshHome = await mkdtemp(join(tmpdir(), 'dsh-remote-late-connection-'))
     directories.push(dshHome)
