@@ -3,7 +3,7 @@
 状态：Draft v0.2（首版发布前，不保留旧业务 RPC 兼容）
 日期：2026-09-10
 协议版本：`1`
-实现状态：**当前仓库实现 Client/Plugin 侧协议与自部署 Server；Server 覆盖账号/设备、Control 与 Relay，WebRTC/TURN/Admin 尚未纳入当前实现**
+实现状态：**当前仓库实现 Client/Plugin 侧协议与自部署 Server；Server 覆盖账号/设备、Control、Relay 和账号级浏览器工作区（Host 签发的长期浏览器链接 + Host DSH Web 隧道），WebRTC/TURN/Admin 尚未纳入当前实现。Android 客户端已在 0.6.3 移除，本文涉及 Android 的段落均为历史协议说明。**
 
 ## 0. 文档地位与仓库边界（规范性）
 
@@ -18,7 +18,7 @@
 `apps/server` 实现本文的多账号注册/刷新、设备发现、Control 与 Relay；范围见 [自部署 Server](../apps/server/README.md)。主机匹配码、Browser 授权、WebRTC/TURN 与 Admin 尚未纳入当前 Server 实现，不得把未实现的能力声明为可用。
 
 任何与本文不一致的示例代码都视为未完成实现，不能反向修改协议语义。当前尚未发布，
-旧 Android 业务 RPC 明确不兼容；首版发布后破坏兼容性的变更必须提升协议版本。
+旧 Android 业务 RPC 明确不兼容；首版发布后破坏兼容性的变更必须提升协议版本。0.6.3 起 Android 客户端已从本仓库移除，浏览器工作区使用 Host 自己的 DSH Web 前端。
 
 ## 1. 范围
 
@@ -26,7 +26,7 @@ DSH Remote Protocol 定义 Host Plugin、DSH Remote Server 和 Remote Client 之
 
 - 设备注册和 Server credential
 - 账号授权与 Host/Client membership
-- Host 账号密码或一次性主机匹配码接入
+- Host 的 DeepSeek 账号授权接入（一次性主机匹配码仅作为测试/兼容能力保留）
 - Remote Web 授权换取 Browser Launcher 独立设备凭证
 - WebSocket authentication
 - WebRTC signaling 与 Relay routing
@@ -44,8 +44,8 @@ Admin API 不属于 E2EE Remote Protocol。它是同站点的独立 HTTPS API，
 本文的“必须”“禁止”“应该”“可以”是规范性要求。
 
 - **Host**：运行 DeepSeek Harness 与 `@dsh-remote/plugin` 的设备。
-- **Client**：通过 Remote transport 控制 Host 的 Desktop Harness、VS Code、Android 或 Remote Web；
-  Browser Launcher 只注册 `role=client` device 以发现 Host，本身不是 Remote Client runtime。
+- **Client**：通过 Remote transport 控制 Host 的 Desktop Harness 或 VS Code，或由 Server 的浏览器工作区把 Host 的 DSH Web 前端代理到浏览器；
+  Browser Launcher 只注册 `role=client` device 以发现 Host，本身不是 Remote Client runtime。Android Client 已于 0.6.3 从本仓库移除。
 - **Server**：负责账号授权、presence、signaling 和 opaque Relay 的协调服务。
 - **Device**：具有随机 deviceId 和本地 identity key 的 Host 或 Client。
 - **Membership**：Server 根据相同账号归属自动派生的 Host/Client 授权边。
@@ -295,9 +295,9 @@ Server 必须轮换 refresh token。旧 token 重用触发 token family revoke�
 
 ### 8.3 Remote Web 授权换取 Browser Launcher 凭证
 
-Browser Launcher 不实现账号、密码或 OAuth 登录。用户已在 Remote Web 登录时，扩展从同源
-页面临时读取当前 web token，并立即用它和本地产生的独立设备 identity 换取自己的 device
-token pair：
+> 这是上游完整站点的 Browser Launcher 契约。本仓库自部署 Server 不实现 `POST /api/v1/auth/browser-authorizations/exchange`；账号级浏览器工作区使用 §8.4 的 Host 长期链接流程。
+
+Browser Launcher 不实现账号、密码或 OAuth 登录。用户已有 Server 浏览器会话时（由 Host 的浏览器工作区链接建立），扩展从同源页面临时读取当前会话 token，并立即用它和本地产生的独立设备 identity 换取自己的 device token pair：
 
 ```http
 POST /api/v1/auth/browser-authorizations/exchange
@@ -327,9 +327,39 @@ Content-Type: application/json
 - 扩展不得把 web token 写入 `chrome.storage`、日志、URL 或长期内存；exchange 完成后只保存
   自己的 Browser device credential。
 - 浏览器扩展只负责 Host presence 展示和打开 Remote Web，不实现 Remote transport、ApiProxy
-  或会话 UI。点击在线 Host 后直接打开同源 `/app/remote/{hostDeviceId}`，复用浏览器现有的 Web
-  登录状态；任何 token 都不得进入 URL。
+  或会话 UI。点击在线 Host 后直接打开同源 `/app/remote/{hostDeviceId}`，复用浏览器现有的 Server
+  会话；任何 token 都不得进入 URL。
 
+### 8.4 Host 的长期浏览器工作区链接（账号级浏览器工作区）
+
+已授权到 Server 账号的 Host 在本地保存一把 256 位浏览器工作区密钥，并只把它的 SHA-256 摘要注册到该 Host 的设备行：
+
+```http
+POST /api/v1/devices/self/browser-access
+Authorization: Bearer <Host device access token>
+Content-Type: application/json
+
+{ "hash": "<64 lowercase hex characters>" }
+```
+
+- 每个摘要只能属于一台设备；同一摘要注册到另一台 Host 返回 `BROWSER_ACCESS_CONFLICT`（409）。
+- 同一 Host 重新注册同一摘要保持幂等；摘要变化会删除该 Host 来源的全部浏览器会话。
+- `DELETE /api/v1/devices/self/browser-access` 删除摘要和来源会话，用于 Host 退出授权。
+- Host 插件把本地密钥放进 URL 片段：`https://<server>/app/remote/#key=<key>`。片段不会随请求发送给 Server，也不会进入反向代理或应用访问日志；链接因此可以长期收藏和重复使用。
+- 浏览器脚本读取片段后调用：
+
+```http
+POST /api/v1/auth/browser-access/redeem
+Content-Type: application/json
+
+{ "key": "<Host-local key>" }
+```
+
+Server 以摘要查找到对应 Host 与账号，签发 30 天 HttpOnly、`SameSite=Strict` 浏览器会话，并设置 `Set-Cookie`。响应复用账号会话的响应形状。无效或已吊销的链接返回 `AUTH_INVALID`。兑换不会删除片段，因为链接本身就是持久凭据。
+- 浏览器会话记录来源 Host。重新生成密钥、重新授权 Host 或删除 Host 都会吊销这些会话；Host 被账号删除时会同时断开实时连接。
+- 浏览器会话用于 `/app/remote/` 与 `/app/remote/<hostId>/`；`/app/login` 只重定向到 `/app/remote/`，不提供登录。
+- **DeepSeek token 不进入浏览器。**Server 只在 Host 授权时验证一次 DeepSeek grant，随后丢弃；浏览器始终拿不到 grant。
+- 不能把 Host 密钥、浏览器会话 Cookie 或 DSH 启动 token 写入 URL 查询、页面 HTML、扩展存储或日志（§8.4 的 Host 密钥 URL 片段除外；链接需要长期保留，所以不会在兑换后清除片段）。
 ## 9. 账号授权协议
 
 账号归属是访问边界。每次 Host 或 Client 注册时，Server 为该设备与同账号下所有
@@ -1000,13 +1030,17 @@ Host `loopback.ports` 是本地配置的端口白名单，默认空，最多 16 
 
 - `{op:"describe"}` → `{ports:number[]}`。
 - `{op:"http.open", id:UUID, port, path, method, headers:[name,value][], body?:base64}` → `{status,headers}`。
+- `{op:"http.open", id, port, path, method, headers, stream:true}` → `{streaming:true}`；此时请求体必须由后续帧提供。
+- `{op:"http.write", id, data:base64}` → `{written:number}`；追加一段请求体，按上游背压等待。
+- `{op:"http.end", id}` → `{ended:true}`；结束请求体，之后才可读取响应头。
+- `{op:"http.head", id}` → `{status,headers}`；等待并返回响应头（Host 最多等待 60 秒）。
 - `{op:"http.read", id}` → `{data:base64,done:boolean}`，按需读取最多 64 KiB，一次仅一个在途 read。
 - `{op:"ws.open", id, port, path, headers, protocols:string[]}` → `{protocol:string}`。
 - `{op:"ws.send", id, data:base64, binary:boolean}` → `{sent:true}`；按顺序发送，不重放。
 - `{op:"ws.read", id}` → `{messages:[{data,binary}],closed:boolean}`，最多等待 20 秒；仅一个在途 read。
 - `{op:"close", id}` → `{closed:true}`，幂等清理 HTTP/WS handle。
 
-handle 按加密连接隔离；最多 16 个。HTTP 头等待 20 秒，请求体最大 1 MiB，响应最多 64 MiB；
+handle 按加密连接隔离；最多 16 个。HTTP 头等待 20 秒（`stream:true` 后由 `http.head` 单独等待响应，最多 60 秒）；非流式请求体最大 1 MiB，流式每帧最大 1 MiB、无总大小限制，响应最多 64 MiB；
 WS 单消息最大 256 KiB、待消费队列最大 1 MiB / 256 消息。60 秒没有 RPC 活动回收 handle；
 断线清理全部 handle。禁止 Host 自动跟随 HTTP 或 WS 重定向；不记录 headers/body/URL 查询内容。
 
@@ -1018,9 +1052,23 @@ HTTP 请求/响应和 WS 消息在端到端加密通道中传输，Relay 只处�
 
 第一版入口是 Desktop / 浏览器连接本机 Harness 时的 Remote Header「预览服务」，输入授权端口后
 打开原生 Browser tab；相对资源路径与使用当前 origin 的 HMR WebSocket 可正常转发。
-硬编码远端 localhost 地址、外部重定向、HTTPS upstream、远程 Web preview gateway、Android/VS Code
-预览 UI 不在本版范围。浏览器必须支持 `.localhost` 的 loopback 解析；预览域名是临时访问凭据，
+硬编码远端 localhost 地址、外部重定向、HTTPS upstream、远程 Web preview gateway、VS Code 预览 UI 不在本版范围（Android 客户端已在 0.6.3 移除）。浏览器必须支持 `.localhost` 的 loopback 解析；预览域名是临时访问凭据，
 退出 Remote 或断线关闭监听器。普通公网网页仍由原生侧栏浏览器直接访问。
+
+### Remote Web DSH tunnel
+
+`remoteWeb.describe` 与 `remoteWeb.call` 是 Host 为 Server 浏览器桥准备的受限隧道，用于把 Host 本机已运行的 DSH Web 前端带给浏览器工作区。它们与 `loopback.call` 共享 `loopbackRequest` 请求形状，但目标不是 `loopback.ports` 白名单，而是 Host 自己解析出的 DSH Web 监听地址：
+
+- `remoteWeb.describe {}` → `{available:boolean, port?:number, reason?:string}`。Host 只报告当前 DSH Web 是否可定位、是否持有启动 token 或有效浏览器 Cookie，不返回任何凭据。
+- `remoteWeb.call <loopbackRequest>` → 与 `loopback.call` 相同的响应；Host 为本机 DSH Web 注入由启动 token 换来的 Cookie、loopback `Origin` 和 `Sec-Fetch-Site: same-origin`，并在返回 `http.open`/`http.head` 结果前移除所有 `Set-Cookie`。
+
+约束：
+
+- Host 插件必须通过 DSH 的 WebServer/启动入口事件取得本机 token，并在 Host 进程内换取 DSH Cookie；Server 和浏览器不得接触启动 token 或 Cookie。
+- `remoteWeb.call` 的 `http.open` 支持 `stream:true` 与 `http.write`/`http.end`/`http.head`；这是 Server BFF 转发 DSH 文件上传的路径。每个写帧最多 1 MiB，Server 侧 BFF 在 `Content-Length > 1 MiB` 或长度未知时使用流式请求。
+- 上游 Host 转发只允许 DSH Web 端口；不得用 `remoteWeb.call` 访问任意 loopback 端口或外部主机。Host 必须拒绝端口不匹配、目标不可用或启动 token 不可用的情况。
+- 连接断开、Host 关闭工作区或 DSH Web 停止时，Host 必须关闭所有关联 HTTP/WS handle；浏览器侧不得把失败重试成旧缓存页面。
+- 该 RPC 是浏览器工作区的内部数据面。调用者仍是同一账号下已通过 membership 与 Noise 认证的 Client 身份；Server 浏览器桥使用其隐藏的托管设备身份。不要把它当作通用文件系统或任意网络通道。
 
 ### File Viewer read bridge
 

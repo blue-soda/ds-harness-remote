@@ -38,6 +38,30 @@ describe('state file handling', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).version).toBe(2)
   })
 
+  it('revokes an account\'s long-lived browser sessions when its password changes', () => {
+    const store = new Store(join(dir, 'state.json'))
+    let notified: string | undefined
+    store.onPasswordChanged = name => { notified = name }
+    store.upsertAccount('owner@example.com', 'a-long-enough-password')
+    store.upsertAccount('other@example.com', 'another-long-password')
+    const ownerSession = store.createWebSession('owner@example.com', 60_000)
+    const otherSession = store.createWebSession('other@example.com', 60_000)
+
+    store.upsertAccount('owner@example.com', 'a-different-long-password')
+
+    expect(store.resolveWebSession(ownerSession)).toBeUndefined()
+    expect(store.resolveWebSession(otherSession)).toBe('other@example.com')
+    expect(notified).toBe('owner@example.com')
+  })
+
+  it('drops legacy browser sessions that have no Host source on reload', () => {
+    const file = join(dir, 'state.json')
+    const first = new Store(file)
+    first.upsertAccount('owner@example.com', 'a-long-enough-password')
+    const legacy = first.createWebSession('owner@example.com', 60_000)
+    expect(new Store(file).resolveWebSession(legacy)).toBeUndefined()
+  })
+
   it('never overwrites a state file it cannot interpret', () => {
     const file = join(dir, 'state.json')
     writeFileSync(file, JSON.stringify({ version: 99, something: 'else' }))

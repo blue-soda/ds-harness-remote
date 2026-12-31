@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -9,7 +10,19 @@ import { ApiError, Store, equal, hash, secret } from './store.js'
 import { Gateway } from './gateway.js'
 import { ServerLog, type ServerLogOptions } from './log.js'
 import { resolveOAuthProvider, type OAuthProvider, type OAuthProviderConfig } from './oauth.js'
-import { createDeepSeekVerifier, type DeepSeekLoginOptions } from './deepseek.js'
+import { createDeepSeekVerifier, type DeepSeekIdentity, type DeepSeekLoginOptions } from './deepseek.js'
+import { RemoteWebBff } from './remote-web-bff.js'
+import { RemoteWebIdentityStore } from './remote-web-identity.js'
+import {
+  REMOTE_WEB_MANIFEST_PATH,
+  REMOTE_WEB_REGISTRATION,
+  REMOTE_WEB_REGISTRATION_PATH,
+  REMOTE_WEB_SERVICE_WORKER,
+  REMOTE_WEB_SERVICE_WORKER_PATH,
+  injectRemoteWebHtml,
+  isDocumentRequest,
+  remoteWebManifest,
+} from './remote-web-pages.js'
 
 export interface Config {
   /** Bootstrap account seeded on every start; its password change rotates that account's tokens. */
@@ -54,12 +67,16 @@ export interface Config {
 const loginSchema = z.object({ email: z.string().min(1).max(254), password: z.string().min(1).max(1024) }).strict()
 /** A platform account grant, treated as an opaque bearer value. */
 const deepseekSchema = z.object({ token: z.string().min(1).max(4096) }).strict()
+const browserAccessSchema = z.object({ key: z.string().min(32).max(256) }).strict()
+const browserAccessRegistrationSchema = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/u) }).strict()
 const registerSchema = z.object({
   email: z.string().min(1).max(254),
   password: z.string().min(12).max(1024),
   code: z.string().max(256).optional(),
 }).strict()
 const ACCOUNT_LIMIT = 256
+/** A browser workspace session must outlive a workday and a Server restart. */
+const PERSISTENT_WEB_SESSION_TTL_MS = 30 * 86400_000
 const publicDir = fileURLToPath(new URL('../dist/public/', import.meta.url))
 function readAssets(): Map<string, Buffer> {
   if (!existsSync(publicDir)) return new Map()
@@ -101,6 +118,9 @@ export function createRemoteServer(config: Config) {
   const qrSessions = new Map<string, { expires: number; origin: string; claimed?: string }>()
   /** Web sessions: digest -> owning account and expiry. */
   const sessions = new Map<string, { account: string; expires: number }>()
+  store.onPasswordChanged = accountName => {
+    for (const [key, session] of sessions) if (session.account === accountName) sessions.delete(key)
+  }
   const limits = new Map<string, { count: number; until: number }>()
   /** Per-minute limits are environment-tunable: a self-hosted Server behind one NAT IP needs more than a default. */
   function rateLimit(name: string, fallback: number): number {
@@ -122,10 +142,15 @@ export function createRemoteServer(config: Config) {
   }
   /** Resolve the account a web session cookie or account token speaks for. */
   function sessionAccount(req: IncomingMessage): string {
-    const key = hash(token(req))
+    const value = token(req)
+    const key = hash(value)
     const session = sessions.get(key)
-    if (session === undefined || session.expires <= Date.now()) { sessions.delete(key); throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401) }
-    return session.account
+    if (session !== undefined && session.expires > Date.now()) return session.account
+    sessions.delete(key)
+    // Link-issued sessions outlive the process; the store only holds their digests.
+    const persistent = store.resolveWebSession(value)
+    if (persistent !== undefined) return persistent
+    throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401)
   }
   function deviceAuth(req: IncomingMessage) {
     if (!req.headers.authorization?.startsWith('Bearer ')) throw new ApiError('AUTH_REQUIRED', 401)
@@ -133,6 +158,19 @@ export function createRemoteServer(config: Config) {
   }
   function cookie(value: string, age: number): string { return `dsh_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
   const profile = (accountName: string) => ({ account: accountName, profile: { displayName: accountName }, isAdmin: false })
+  /** Resolve the Server account for a platform-verified DeepSeek identity. */
+  function resolveDeepSeekAccount(identity: DeepSeekIdentity): string {
+    const link = `deepseek:${identity.subject}`
+    let accountName = store.findAccountByOAuth(link)
+    if (accountName === undefined) {
+      if (config.deepseek?.createsAccounts !== true) throw new ApiError('AUTH_INVALID', 403)
+      if (store.listAccounts().length >= ACCOUNT_LIMIT) throw new ApiError('RATE_LIMITED', 429)
+      accountName = link
+      store.upsertAccount(accountName, secret())
+    }
+    store.linkOAuth(accountName, link)
+    return accountName
+  }
   /** Open a web session for an account and set its cookie. */
   function issueSession(res: ServerResponse, accountName: string): { token: string; expiresAt: number } {
     for (const [key, session] of sessions) if (session.expires <= Date.now()) sessions.delete(key)
@@ -142,11 +180,28 @@ export function createRemoteServer(config: Config) {
     res.setHeader('Set-Cookie', cookie(value, 8 * 3600))
     return { token: value, expiresAt }
   }
-  const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
-    res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Referrer-Policy', 'no-referrer')
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+  /** Issue the long-lived PWA cookie used by a Host's browser workspace link. */
+  function issuePersistentSession(
+    res: ServerResponse,
+    accountName: string,
+    sourceDeviceId: string,
+  ): { token: string; expiresAt: number } {
+    const value = store.createWebSession(accountName, PERSISTENT_WEB_SESSION_TTL_MS, sourceDeviceId)
+    const expiresAt = Date.now() + PERSISTENT_WEB_SESSION_TTL_MS
+    res.setHeader('Set-Cookie', cookie(value, Math.floor(PERSISTENT_WEB_SESSION_TTL_MS / 1000)))
+    return { token: value, expiresAt }
+  }
+  // Streaming DSH uploads can take minutes. Node's request timeout covers the
+  // whole incoming body, so keep it well above one 90-second upload chunk and
+  // let Nginx bound slow clients; headers still have to arrive promptly.
+  const server = createServer({ requestTimeout: 10 * 60_000, headersTimeout: 30_000 }, (req, res) => {
+    const requestPath = new URL(req.url ?? '/', url).pathname
+    if (!/^\/app\/remote\/[^/]+\//.test(requestPath)) {
+      res.setHeader('Cache-Control', 'no-store')
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    }
     void route(req, res).catch(error => {
       if (res.headersSent || res.destroyed) return
       const e = error instanceof ApiError ? error : error instanceof z.ZodError ? new ApiError('INVALID_MESSAGE') : new ApiError('INTERNAL_ERROR', 500)
@@ -156,6 +211,21 @@ export function createRemoteServer(config: Config) {
   })
   const log = config.log === undefined ? undefined : new ServerLog(config.log)
   const gateway = new Gateway(server, store, url.origin, log, config.heartbeat)
+  const serverWebSocketUrl = (): string => {
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Remote Web requires the Server to be listening on a TCP port.')
+    const host = address.family === 'IPv6'
+      ? `[${address.address === '::' || address.address === '::0' ? '::1' : address.address}]`
+      : address.address === '0.0.0.0' ? '127.0.0.1' : address.address
+    return `ws://${host}:${address.port}/ws/v1/connect`
+  }
+  const remoteWeb = new RemoteWebBff({
+    store,
+    gateway,
+    identities: new RemoteWebIdentityStore(resolve(dirname(resolve(config.dataFile)), 'remote-web-identities.json')),
+    serverWebSocketUrl,
+    ...(log === undefined ? {} : { log: (event: string, fields?: Record<string, unknown>) => log.info(event, fields) }),
+  })
   function descriptor(d: ReturnType<Store['get']>) {
     return {
       ...d.descriptor,
@@ -224,20 +294,86 @@ export function createRemoteServer(config: Config) {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
-    const path = new URL(req.url ?? '/', url).pathname
+    const requestUrl = new URL(req.url ?? '/', url)
+    const path = requestUrl.pathname
+    const search = requestUrl.search
     const method = req.method
     if (req.headers.origin && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
     if (req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError('AUTH_INVALID', 403)
-    const staticAsset = path.startsWith('/assets/') || ['/icon.png', '/brand-whale.webp', '/landing-atmosphere.webp'].includes(path)
-    if (method === 'GET' && (['/', '/app', '/app/login'].includes(path) || staticAsset)) {
+    if (method === 'GET' && (path === REMOTE_WEB_MANIFEST_PATH || path === REMOTE_WEB_SERVICE_WORKER_PATH || path === REMOTE_WEB_REGISTRATION_PATH)) {
+      // The account-level PWA assets are public. Keeping them outside the
+      // authenticated workspace means the browser can read the manifest and
+      // install while the Server login is still outstanding. A worker script
+      // must not inherit the Server API's restrictive CSP.
+      res.removeHeader('Content-Security-Policy')
+      const body = path === REMOTE_WEB_MANIFEST_PATH
+        ? remoteWebManifest()
+        : path === REMOTE_WEB_SERVICE_WORKER_PATH
+          ? REMOTE_WEB_SERVICE_WORKER
+          : REMOTE_WEB_REGISTRATION
+      res.setHeader('Content-Type', path === REMOTE_WEB_MANIFEST_PATH
+        ? 'application/manifest+json; charset=utf-8'
+        : 'text/javascript; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-cache')
+      res.end(body)
+      return
+    }
+    const staticAsset = path.startsWith('/assets/') || [
+      '/icon.png', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png',
+      '/brand-whale.webp', '/landing-atmosphere.webp', '/product-remote.webp',
+      '/fonts/overpass-OFL.txt',
+    ].includes(path)
+    const accountPage = path === '/app/remote' || path === '/app/remote/'
+    // The login page is gone. Keep an old bookmark from landing on a raw 404:
+    // the account page explains that a Host link is required.
+    if (method === 'GET' && path === '/app/login') {
+      res.writeHead(302, { Location: '/app/remote/', 'Cache-Control': 'no-store' })
+      res.end()
+      return
+    }
+    if (method === 'GET' && (['/', '/app'].includes(path) || accountPage || staticAsset)) {
       const name = staticAsset ? path.slice(1) : 'index.html'
       const asset = assets.get(name)
       if (!asset) throw new ApiError('METHOD_NOT_FOUND', 404)
       const contentType = name.endsWith('.js') ? 'text/javascript; charset=utf-8' : name.endsWith('.css') ? 'text/css; charset=utf-8' : name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : 'text/html; charset=utf-8'
       res.setHeader('Content-Type', contentType)
-      res.end(asset); return
+      res.end(accountPage ? injectRemoteWebHtml(asset.toString('utf8')) : asset); return
     }
     if (method === 'GET' && (path === '/health' || path === '/healthz' || path === '/ready')) { json(res, 200, { status: 'ok' }); return }
+    const remoteHost = /^\/app\/remote\/([^/]+)(\/.*)?$/.exec(path)
+    if (remoteHost !== null) {
+      let hostDeviceId: string
+      try {
+        hostDeviceId = decodeURIComponent(remoteHost[1]!)
+      } catch {
+        throw new ApiError('METHOD_NOT_FOUND', 404)
+      }
+      if (remoteHost[2] === undefined || remoteHost[2] === '') {
+        res.writeHead(308, {
+          Location: `/app/remote/${encodeURIComponent(hostDeviceId)}/${search}`,
+          'Cache-Control': 'no-store',
+        })
+        res.end()
+        return
+      }
+      let accountName: string
+      try {
+        accountName = sessionAccount(req)
+      } catch (error) {
+        if (isDocumentRequest(req)) {
+          res.writeHead(302, {
+            Location: '/app/remote/',
+            'Cache-Control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        throw error
+      }
+      rate(`web:${req.socket.remoteAddress ?? ''}`, rateLimit('web', 1200))
+      await remoteWeb.handleHttp(req, res, accountName, hostDeviceId, remoteHost[2]!, search)
+      return
+    }
     rate(`api:${req.socket.remoteAddress ?? ''}`, rateLimit('api', 240))
     if (method === 'POST' && path === '/api/v1/auth/login') {
       rate(`login:${req.socket.remoteAddress ?? ''}`, rateLimit('login', 20))
@@ -263,15 +399,7 @@ export function createRemoteServer(config: Config) {
         throw new ApiError('CONNECTION_FAILED', 502)
       }
       if (identity === undefined) throw new ApiError('AUTH_INVALID', 401)
-      const link = `deepseek:${identity.subject}`
-      let accountName = store.findAccountByOAuth(link)
-      if (accountName === undefined) {
-        if (config.deepseek?.createsAccounts !== true) throw new ApiError('AUTH_INVALID', 403)
-        if (store.listAccounts().length >= ACCOUNT_LIMIT) throw new ApiError('RATE_LIMITED', 429)
-        accountName = link
-        store.upsertAccount(accountName, secret())
-      }
-      store.linkOAuth(accountName, link)
+      const accountName = resolveDeepSeekAccount(identity)
       json(res, 200, { ...profile(accountName), ...issueSession(res, accountName) }); return
     }
     if (method === 'POST' && path === '/api/v1/auth/register') {
@@ -287,6 +415,33 @@ export function createRemoteServer(config: Config) {
       store.upsertAccount(accountName, registration.password)
       const session = issueSession(res, accountName)
       json(res, 200, { ...profile(accountName), ...session }); return
+    }
+    if (method === 'POST' && path === '/api/v1/devices/self/browser-access') {
+      // A Host registers the digest of a key it generated and keeps locally.
+      // The Server never sees the key, so a stolen state file cannot open links.
+      const source = deviceAuth(req)
+      rate(`browser-access:register:${req.socket.remoteAddress ?? ''}`, rateLimit('browserAccessRegister', 60))
+      const { hash: digest } = browserAccessRegistrationSchema.parse(await body(req))
+      store.setBrowserAccessHash(source.account, source.descriptor.deviceId, digest)
+      json(res, 200, { registered: true }); return
+    }
+    if (method === 'DELETE' && path === '/api/v1/devices/self/browser-access') {
+      const source = deviceAuth(req)
+      store.clearBrowserAccessHash(source.account, source.descriptor.deviceId)
+      json(res, 200, { revoked: true }); return
+    }
+    if (method === 'POST' && path === '/api/v1/auth/browser-access/redeem') {
+      rate(`browser-access:redeem:${req.socket.remoteAddress ?? ''}`, rateLimit('browserAccessRedeem', 120))
+      const { key } = browserAccessSchema.parse(await body(req))
+      const device = store.findByBrowserAccessHash(hash(key))
+      if (device === undefined) throw new ApiError('AUTH_INVALID', 401)
+      // Reopening the saved link refreshes the browser session. Drop the
+      // cookie this browser already presented so one browser cannot pile up
+      // sessions every time its bookmark is opened.
+      const current = token(req)
+      if (current !== '') store.revokeWebSession(current)
+      const session = issuePersistentSession(res, device.account, device.descriptor.deviceId)
+      json(res, 200, { ...profile(device.account), expiresAt: session.expiresAt }); return
     }
     if (method === 'POST' && path === '/api/v1/auth/oauth/qr/start') {
       if (oauth === undefined) throw new ApiError('METHOD_NOT_FOUND', 404)
@@ -338,7 +493,7 @@ export function createRemoteServer(config: Config) {
         if (subject === '') throw new ApiError('INVALID_MESSAGE')
         const callback = new URL(oauth.callbackUrl({ qrId: state, origin: session.origin }))
         callback.searchParams.set('subject', subject)
-        callback.searchParams.set('returnTo', `${session.origin}/app/remote`)
+        callback.searchParams.set('returnTo', `${session.origin}/app/remote/`)
         res.writeHead(303, { Location: callback.toString() }); res.end(); return
       }
     }
@@ -349,11 +504,27 @@ export function createRemoteServer(config: Config) {
     }
     if (method === 'GET' && path === '/api/v1/auth/me') { const accountName = sessionAccount(req); json(res, 200, profile(accountName)); return }
     if (method === 'POST' && path === '/api/v1/auth/logout') {
-      sessions.delete(hash(token(req))); res.setHeader('Set-Cookie', cookie('', 0)); json(res, 200, { status: 'ok' }); return
+      const value = token(req)
+      sessions.delete(hash(value))
+      store.revokeWebSession(value)
+      res.setHeader('Set-Cookie', cookie('', 0)); json(res, 200, { status: 'ok' }); return
     }
     if (method === 'GET' && path === '/api/v1/account/devices') {
       const accountName = sessionAccount(req)
       json(res, 200, { items: store.devicesFor(accountName).map(descriptor), serverUrl: url.origin, transport: 'relay' }); return
+    }
+    const removeDevice = /^\/api\/v1\/account\/devices\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && removeDevice !== null) {
+      const accountName = sessionAccount(req)
+      let deviceId: string
+      try { deviceId = decodeURIComponent(removeDevice[1]!) } catch { throw new ApiError('METHOD_NOT_FOUND', 404) }
+      const target = store.get(deviceId, accountName)
+      // Server-owned browser bridge identities are not user devices and are not
+      // addressable through this management API.
+      if (target.managed !== undefined) throw new ApiError('DEVICE_NOT_FOUND', 404)
+      store.revoke(deviceId)
+      remoteWeb.closeHost(accountName, deviceId)
+      json(res, 200, { status: 'deleted' }); return
     }
     if (method === 'POST' && path === '/api/v1/devices/register') {
       // Registering is a sign-in: an account session (or a registration code, on its own route) is what proves
@@ -369,7 +540,9 @@ export function createRemoteServer(config: Config) {
     }
     if (method === 'DELETE' && path === '/api/v1/devices/self') {
       const source = deviceAuth(req)
-      store.revoke(source.descriptor.deviceId); json(res, 200, { status: 'revoked' }); return
+      store.revoke(source.descriptor.deviceId)
+      remoteWeb.closeHost(source.account, source.descriptor.deviceId)
+      json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'POST' && path === '/api/v1/devices/self/control') {
       const source = deviceAuth(req)
@@ -403,8 +576,53 @@ export function createRemoteServer(config: Config) {
     }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const requestUrl = new URL(req.url ?? '/', url)
+    // The Relay Gateway owns this one control path; everything else is a
+    // browser tunnel to a Host's DSH Web UI or an unknown upgrade.
+    if (requestUrl.pathname === '/ws/v1/connect') return
+    if (req.headers.origin && req.headers.origin !== url.origin) { rejectUpgrade(socket, 403, 'forbidden'); return }
+    if (req.headers['sec-fetch-site'] === 'cross-site') { rejectUpgrade(socket, 403, 'forbidden'); return }
+    const match = /^\/app\/remote\/([^/]+)(\/.*)$/.exec(requestUrl.pathname)
+    if (match === null) { rejectUpgrade(socket, 404, 'not found'); return }
+    let hostDeviceId: string
+    try {
+      hostDeviceId = decodeURIComponent(match[1]!)
+    } catch {
+      rejectUpgrade(socket, 404, 'not found')
+      return
+    }
+    let accountName: string
+    try {
+      accountName = sessionAccount(req)
+    } catch {
+      rejectUpgrade(socket, 401, 'unauthorized')
+      return
+    }
+    void remoteWeb.handleUpgrade(req, socket, head, accountName, hostDeviceId, match[2]!, requestUrl.search).catch(() => {
+      if (!socket.destroyed) socket.destroy()
+    })
+  })
   log?.info('server.started', { publicUrl: url.origin, logFiles: log.paths(), dataFile: config.dataFile })
-  return { server, store, gateway, close: async () => { log?.info('server.stopped', {}); gateway.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
+  return {
+    server,
+    store,
+    gateway,
+    remoteWeb,
+    close: async () => {
+      log?.info('server.stopped', {})
+      remoteWeb.close()
+      gateway.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    },
+  }
+}
+function rejectUpgrade(socket: Duplex, status: number, message: string): void {
+  if (socket.destroyed) return
+  const reason = status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : status === 404 ? 'Not Found' : 'Bad Gateway'
+  const body = Buffer.from(message)
+  socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.length}\r\n\r\n${body.toString('utf8')}`)
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value))

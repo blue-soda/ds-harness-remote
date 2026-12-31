@@ -7,6 +7,7 @@ import {
 } from '@dsh-remote/protocol'
 import { z } from 'zod'
 import type { LoopbackHost } from './loopback-host.js'
+import type { DshWebRemote } from './remote-web-host.js'
 import type { RemoteFileViewerBridge } from './file-viewer-bridge.js'
 import type { HarnessApiBridge } from './harness-api-bridge.js'
 import type { HarnessRemoteBridge } from './harness-remote-bridge.js'
@@ -39,6 +40,8 @@ const apiMethods = new Set([
   'harness.remote.stream.open',
   'harness.remote.stream.close',
   'loopback.call',
+  'remoteWeb.describe',
+  'remoteWeb.call',
   'fileviewer.call',
   'codex.app.call',
   'codex.app.respond',
@@ -77,10 +80,12 @@ export class RpcRouter {
     private readonly codex?: CodexPeerBridge,
     private readonly acp?: AcpGateway,
     private readonly loopback?: LoopbackHost,
+    private readonly remoteWeb?: DshWebRemote,
   ) {}
 
   async closePeerStreams(): Promise<void> {
     this.loopback?.closeAll()
+    this.remoteWeb?.closeAll()
     await Promise.all([
       this.harnessApi?.closeAll(),
       this.harnessRemote?.closeAll(),
@@ -150,6 +155,15 @@ export class RpcRouter {
       case 'loopback.call': {
         if (this.loopback === undefined) throw new RpcError('FEATURE_NOT_SUPPORTED', 'Loopback preview is unavailable on this Host.')
         return this.loopback.call(params)
+      }
+      case 'remoteWeb.describe': {
+        if (this.remoteWeb === undefined) throw new RpcError('FEATURE_NOT_SUPPORTED', 'The DSH Web UI is not available on this Host.')
+        emptyParamsSchema.parse(params)
+        return this.remoteWeb.describe()
+      }
+      case 'remoteWeb.call': {
+        if (this.remoteWeb === undefined) throw new RpcError('FEATURE_NOT_SUPPORTED', 'The DSH Web UI is not available on this Host.')
+        return this.remoteWeb.call(params)
       }
       case 'fileviewer.call': {
         if (this.fileViewer === undefined) {

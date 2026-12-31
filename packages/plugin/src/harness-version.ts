@@ -34,8 +34,8 @@ export function harnessSessionGeneration(version: string | undefined): HarnessSe
   const major = Number(match[1])
   const minor = Number(match[2])
   const patch = Number(match[3])
-  // DSH 0.2 and 0.3 use the V3 Remote event shape even with a V4 on-disk header.
-  return major === 0 && ((minor === 1 && patch >= 5) || minor === 2 || minor === 3) ? 'v3' : 'legacy'
+  // DSH 0.2, 0.3, and 0.4 use the V3 Remote event shape even with a V4 on-disk header.
+  return major === 0 && ((minor === 1 && patch >= 5) || (minor >= 2 && minor <= 4)) ? 'v3' : 'legacy'
 }
 
 /** Read a candidate manifest, ignoring every package that is not the Harness CLI. */

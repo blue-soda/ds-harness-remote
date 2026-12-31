@@ -6,17 +6,25 @@ product
 
 ## Users
 
-Developers who run DeepSeek Harness on more than one workstation or server and want their local Harness UI—or Android—to control a paired remote Harness with optional, explicitly enabled terminal and development-service preview access.
+Developers who run DeepSeek Harness on more than one workstation or server and want the native Harness UI on a phone, a browser, a desktop, or VS Code, with optional, explicitly enabled terminal and development-service preview access.
 
 ## Product Purpose
 
-DSH Remote is a secure remote control surface for DeepSeek Harness. The Plugin exposes the current machine as a Host and always adds a Remote workspace entry for controlling other owned Hosts; there is no Client mode switch. The user chooses an owned Host and one of its working directories locally, then continues in the native Harness UI while API calls execute on that Host. Harness and the workspace remain on the selected Host; sessions are never migrated or merged. Android uses the same secure channel.
+DSH Remote is an end-to-end encrypted remote control surface for DeepSeek Harness. The Plugin exposes the current machine as a Host and always adds a Remote workspace entry for controlling other owned Hosts; there is no Client mode switch.
+
+Desktop and VS Code clients choose an owned Host and one of its working directories locally, then continue in the native Harness UI while API calls execute on that Host. Harness and the workspace remain on the selected Host; sessions are never migrated or merged.
+
+The browser workspace is account-level. A Host that is already authorized to the account exposes a long-lived browser workspace link and QR code backed by a 256-bit key it keeps locally; the Server stores only the SHA-256 digest. Opening the link creates a long-lived browser session. The installed PWA opens `/app/remote/`, lists every Host in the account, and loads the selected Host's own DeepSeek Harness frontend through the encrypted Relay. The DeepSeek token never reaches the browser, and the Host's Harness frontend is not reimplemented in the Server.
+
+The Server has no human web login. A Host authorizes with the DeepSeek account DSH is already using, and a browser enters only through a Host-issued link. A Host can regenerate its key to revoke old browser sessions; an account can delete a Host to disconnect it and revoke its sessions. The design and trust boundary are documented in [browser-workspace.md](docs/browser-workspace.md).
 
 ## Repository Boundary
 
-This repository implements the dual-role Harness Plugin, its Web client face, Android, shared protocol/crypto/transport packages, and mock interoperability tools. It also includes a self-hosted multi-account Relay Server in `apps/server` with JSON-file persistence, isolating devices and tokens per account. The full Remote Web, Admin backend, Server database and migrations remain outside this repository.
+This repository implements the dual-role Harness Plugin, its browser client face, the shared protocol/crypto/transport packages, mock interoperability tools, and a self-hosted multi-account Relay Server in `apps/server` with JSON-file persistence, isolating devices and tokens per account. The Server also provides the account-level browser workspace Host picker, installable PWA, per-Host DSH Web proxy, and Host-managed browser links.
 
-The Server design and Remote Protocol remain first-class specifications in `docs/server.md` and `docs/protocol.md`. The separate Server project implements the full Server, Remote Web and Admin site. The self-hosted Server implementation is documented in `apps/server/README.md`.
+The former Android client was removed in 0.6.3; mobile use is the browser PWA. The upstream custom Remote Web site, Admin backend, Server database and migrations remain outside this repository. The browser workspace reuses each Host's own DSH Web UI rather than that custom site.
+
+The Server design and Remote Protocol remain first-class specifications in `docs/server.md` and `docs/protocol.md`. The self-hosted Server implementation is documented in `apps/server/README.md`.
 
 ## Brand Personality
 
@@ -33,7 +41,8 @@ Do not resemble a traditional infrastructure admin console, a marketing landing 
 3. Show connection truth plainly, including offline, relay, degraded, and platform-security states.
 4. Preserve familiar client patterns so the interface disappears into the developer's workflow.
 5. Keep remote authority within Harness permissions and never imply that Remote grants broader access.
+6. Prefer the Host's native DSH UI over a second conversation interface; the browser workspace adds entry and connection controls, not a replacement chat client.
 
 ## Accessibility & Inclusion
 
-Target WCAG 2.2 AA. Support complete keyboard navigation, visible focus, screen-reader names, non-color status cues, readable contrast, touch targets suitable for mobile use, and reduced-motion preferences. Error and connection states must use plain language rather than raw protocol or server failures.
+Target WCAG 2.2 AA. Support complete keyboard navigation, visible focus, screen-reader names, non-color status cues, readable contrast, touch targets suitable for mobile use, and reduced-motion preferences. Error and connection states must use plain language rather than raw protocol or server failures. QR codes must always be accompanied by a copyable link, and the browser workspace must remain usable without installing the PWA.

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { hostname } from 'node:os'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import type { RpcResult } from '@deepseek-ai/dsh-host-apiproxy/api'
@@ -17,6 +16,7 @@ import { ServerCredentialStore } from './server-credentials.js'
 import { registerControlRoute, type HostWebServerLike } from './control-route.js'
 import { ControlStatusStream } from './control-stream.js'
 import { codexBinaryCandidates } from './codex/domain.js'
+import { remoteWebLoginUrl, renderRemoteWebQr } from './remote-web-link.js'
 
 export interface PluginSettingsView {
   config: Config
@@ -191,6 +191,21 @@ export class PluginControlRuntime {
         this.host.reconnectHost()
         return ok(this.hostOnlyStatus())
       }
+      if (endpoint === 'remoteWeb.link') {
+        if (this.host === undefined || this.host.browserAccessKey === undefined) {
+          throw new ClientModeError('METHOD_NOT_ALLOWED', 'This plugin is not running as an authorized Host.')
+        }
+        if (this.config.serverUrl === undefined) {
+          throw new ClientModeError('SETTINGS_UNAVAILABLE', 'Configure a Server before opening the browser workspace.')
+        }
+        const value = record(payload)
+        const key = await this.host.browserAccessKey({ rotate: value.rotate === true })
+        const url = remoteWebLoginUrl(this.config.serverUrl, key)
+        return ok({
+          url,
+          qrDataUrl: await renderRemoteWebQr(url),
+        })
+      }
       if (this.client !== undefined) return this.client.handleControl(endpoint, payload, signal)
 
       if (endpoint === 'status') return ok(this.hostOnlyStatus())
@@ -232,7 +247,7 @@ export class PluginControlRuntime {
     // One identity per installation, whatever this device is used for.
     const directory = await ensureDeviceDirectory(this.identityDirectory, next.serverUrl!)
     const identities = new IdentityStore({ directory })
-    const identity = await identities.loadOrCreate(hostname())
+    const identity = await identities.loadOrCreate(next.deviceName)
     // Narrowed here so the authorization call below keeps its type: a boolean flag would lose it.
     const registrationCode = typeof value.registrationCode === 'string' ? value.registrationCode.trim() : ''
     const hasRegistrationCode = registrationCode !== ''
@@ -420,6 +435,11 @@ export class PluginControlRuntime {
     // grant with the Server again rather than reuse a cached authorization.
     this.verifiedGrant = undefined
     if (config.serverUrl !== undefined) {
+      // A browser workspace link is a long-lived credential for this account.
+      // Signing out must revoke the sessions it opened, not merely forget the
+      // Host's own tokens. The attempt is best-effort: a stale or already
+      // revoked credential must not trap the user in the signed-in state.
+      await this.host?.revokeBrowserAccess?.().catch(() => undefined)
       await Promise.all([
         this.client?.clearClientAuthorization(),
         this.host?.clearHostAuthorization(),
@@ -531,8 +551,9 @@ export class PluginControlRuntime {
   }
 
   private async settingsView(): Promise<PluginSettingsView> {
-    const config = this.settings === undefined ? editableConfig(this.config) : editableConfig(resolveConfig(this.settings.get()))
-    const associations = await this.associations(config)
+    const resolved = this.settings === undefined ? this.config : resolveConfig(this.settings.get())
+    const config = editableConfig(resolved)
+    const associations = await this.associations(config, resolved.deviceName)
     // One identity means one association: the panel no longer has a role to pick.
     const association = associations.host
     const discovered = discoveredCodexBinary(config.codex?.binary ?? 'codex')
@@ -541,7 +562,7 @@ export class PluginControlRuntime {
     const codexStatus = this.host?.codexStatus?.()
     return {
       config,
-      deviceName: hostname(),
+      deviceName: resolved.deviceName,
       writable: this.settings !== undefined,
       applies: 'restart',
       associations,
@@ -552,20 +573,20 @@ export class PluginControlRuntime {
     }
   }
 
-  private async associations(config: Config): Promise<PluginSettingsView['associations']> {
+  private async associations(config: Config, deviceName: string): Promise<PluginSettingsView['associations']> {
     if (config.serverUrl === undefined) return {}
     // One identity serves both halves, so there is a single association; it is reported under both keys
     // only because older panels read them separately.
-    const association = await this.association(config.serverUrl)
+    const association = await this.association(config.serverUrl, deviceName)
     if (association === undefined) return {}
     return { host: association, client: association }
   }
 
-  private async association(serverUrl: string): Promise<PluginAssociation | undefined> {
+  private async association(serverUrl: string, deviceName: string): Promise<PluginAssociation | undefined> {
     const identities = new IdentityStore({
       directory: await ensureDeviceDirectory(this.identityDirectory, serverUrl),
     })
-    const identity = await identities.loadOrCreate(hostname())
+    const identity = await identities.loadOrCreate(deviceName)
     const credentials = await new ServerCredentialStore(identities.directory).load(serverUrl, identity.deviceId)
     if (credentials === undefined || credentials.refreshTokenExpiresAt <= Date.now()) return undefined
     // Credentials on disk are not credentials the Server still accepts. When the device row is gone - a revoke,
@@ -584,7 +605,7 @@ export class PluginControlRuntime {
     return {
       mode: 'local',
       available: false,
-      deviceName: hostname(),
+      deviceName: this.config.deviceName,
       hostAuthorizationAvailable: this.host !== undefined,
       ...(this.host === undefined ? {} : { host: this.host.hostStatus() }),
     }
@@ -615,6 +636,10 @@ function discoveredCodexBinary(configured: string): string | undefined {
 function editableConfig(config: ResolvedConfig): Config {
   return {
     enabled: config.enabled,
+    // Not shown as an editable field, but part of the profile's fixed identity.
+    // Dropping it on an unrelated settings write silently renamed the device to
+    // the OS hostname the next time the identity store loaded it.
+    deviceName: config.deviceName,
     ...(config.serverUrl === undefined ? {} : { serverUrl: config.serverUrl }),
     terminal: config.terminal,
     hostControl: config.hostControl ?? { enabled: true, paused: false },

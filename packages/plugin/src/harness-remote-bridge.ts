@@ -114,6 +114,15 @@ const STREAM_FRAME_ENVELOPE_BYTES = 4 * 1024
 const WORKSPACE_FILE_ENDPOINTS = new Set(['workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/list'])
 /** Native reads that must be proven inside the Session workspace before dispatch. */
 const WORKSPACE_FILE_READ_ENDPOINTS = new Set(['workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/readAll', 'workspaceFiles/list'])
+/** Workspace-file endpoints whose DSH 0.4 wire signature is (scope, location, ...). */
+const WORKSPACE_FILE_LOCATION_ENDPOINTS = new Set([
+  'workspaceFiles/stat',
+  'workspaceFiles/read',
+  'workspaceFiles/readBytes',
+  'workspaceFiles/list',
+  'workspaceFiles/search',
+  'workspaceFiles/changes',
+])
 const MAX_WORKSPACE_READ_BYTES = 4 * 1024 * 1024
 /** Unary endpoints whose single page has to fit in one secure message. */
 const REMOTE_HISTORY_CALL_ENDPOINTS = new Set(['session/page', 'session/events'])
@@ -172,7 +181,9 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'session/initializeDefaultModel',
   'session/workspacePathApplications',
   'session/rename',
+  'session/resumeQueue',
   'session/search',
+  'session/searchStream',
   'session/selectModel',
   'session/state',
   'session/updateQueue',
@@ -197,6 +208,8 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'officeToPdf/render',
   'officeToPdf/generation',
   'workspace/archiveSession',
+  'workspace/archiveAllSessions',
+  'workspace/checkResources',
   'workspace/create',
   'workspace/delete',
   'workspace/follow',
@@ -207,6 +220,7 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'workspace/initializeDefault',
   'workspace/pinSession',
   'workspace/unpinSession',
+  'workspace/updateEnvironment',
 ] as const
 
 const allowedEndpoints = new Set<string>(HARNESS_REMOTE_ALLOWLIST)
@@ -272,7 +286,8 @@ export class HarnessRemoteBridge {
     const startedAt = performance.now()
     const signal = AbortSignal.timeout(60_000)
     try {
-      const nativePayload = normalizeWorkspaceRequestPayload(params.endpoint, params.payload, this.harnessVersion)
+      const preparedPayload = await this.normalizeWorkspaceFileCall(params.endpoint, params.payload, signal)
+      const nativePayload = normalizeWorkspaceRequestPayload(params.endpoint, preparedPayload, this.harnessVersion)
       const nativeResult = REMOTE_HISTORY_CALL_ENDPOINTS.has(params.endpoint)
         ? await this.dispatchHistoryPage(params.endpoint, nativePayload, signal)
         : params.endpoint === 'commands/execute'
@@ -566,7 +581,8 @@ export class HarnessRemoteBridge {
     const controller = new AbortController()
     this.streams.set(params.streamId, { controller })
     try {
-      const nativePayload = normalizeWorkspaceChangesPayload(params.endpoint, params.payload, this.harnessVersion)
+      const preparedPayload = await this.normalizeWorkspaceFileCall(params.endpoint, params.payload, controller.signal)
+      const nativePayload = normalizeWorkspaceChangesPayload(params.endpoint, preparedPayload, this.harnessVersion)
       if (REMOTE_HISTORY_STREAM_ENDPOINTS.has(params.endpoint)) {
         // The opening snapshot is the page that has to fit. Probe it here, so an oversized
         // page steps down before the client is told the stream is open; the accepted first
@@ -717,6 +733,96 @@ export class HarnessRemoteBridge {
   }
 
   /**
+   * Convert a workspace-file call to the DSH 0.4 shape.
+   *
+   * DSH 0.4 addresses files through `location: { path, hostId? }` with an
+   * absolute local path instead of a Session-relative `path`. Peers from older
+   * Remote releases still send the old shape, so the Host resolves their
+   * relative paths against the Session's local root before dispatch. A modern
+   * payload already carrying an absolute location passes through untouched
+   * apart from the exact fields the generated endpoint declares.
+   * @param endpoint - allowlisted workspace-file endpoint.
+   * @param payload - request payload in either wire shape.
+   * @param signal - call lifetime.
+   * @returns the translated payload, or the original for non-0.4 endpoints.
+   */
+  private async normalizeWorkspaceFileCall(
+    endpoint: string,
+    payload: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    if (!isDshV04OrNewer(this.harnessVersion) || !WORKSPACE_FILE_LOCATION_ENDPOINTS.has(endpoint)) return payload
+    const call = workspaceFileCall(payload)
+    if (call === undefined) return payload
+    const args = call.args
+    let location = call.location
+    if (location === undefined) {
+      if (endpoint === 'workspaceFiles/search') {
+        location = { path: await this.absoluteWorkspaceRoot(call.sessionId, signal) }
+      } else if (call.path !== undefined) {
+        location = { path: call.path }
+      } else {
+        return payload
+      }
+    }
+
+    const options = isRecord(args.options) ? args.options : undefined
+    const rawBaseFile = options !== undefined && Object.hasOwn(options, 'baseFile') ? options.baseFile : args.baseFile
+    if (rawBaseFile !== undefined && typeof rawBaseFile !== 'string') return payload
+
+    let path = location.path
+    let baseFile: string | undefined
+    if (endpoint === 'workspaceFiles/readBytes' && typeof rawBaseFile === 'string' && rawBaseFile.length > 0) {
+      // With a base file the target path stays relative to that file, while
+      // DSH 0.4 requires the base file itself to be absolute.
+      baseFile = isAbsolute(rawBaseFile)
+        ? rawBaseFile
+        : await this.absoluteWorkspacePath(call.sessionId, rawBaseFile, signal)
+      if (isAbsolute(path)) {
+        const relativeToBase = relative(dirname(baseFile), resolve(path))
+        if (!isPathOutside(relativeToBase)) path = relativeToBase
+      }
+    } else if (!isAbsolute(path)) {
+      // An execution-host path cannot be resolved against this Host's local
+      // root; leave it to the Host's own absolute-path refusal.
+      if (location.hostId !== undefined) return payload
+      path = await this.absoluteWorkspacePath(call.sessionId, path, signal)
+    }
+
+    const nextLocation: Record<string, unknown> = { path }
+    if (location.hostId !== undefined) nextLocation.hostId = location.hostId
+    const wire: Record<string, unknown> = {
+      workspaceFileScopeId: call.sessionId,
+      location: nextLocation,
+    }
+    if (endpoint === 'workspaceFiles/read') {
+      const range = args.range ?? rangeOf(args.options)
+      if (range !== undefined) wire.range = range
+    } else if (endpoint === 'workspaceFiles/readBytes') {
+      const nextOptions: Record<string, unknown> = { ...(options ?? {}) }
+      if (nextOptions.range === undefined && args.range !== undefined) nextOptions.range = args.range
+      if (baseFile !== undefined) nextOptions.baseFile = baseFile
+      wire.options = nextOptions
+    } else if (endpoint === 'workspaceFiles/search') {
+      wire.request = isRecord(args.request) ? args.request : {}
+    }
+    return { args: wire }
+  }
+
+  private async absoluteWorkspaceRoot(sessionId: string, signal: AbortSignal): Promise<string> {
+    const root = await this.workspaceRoot?.(sessionId, signal)
+    if (root === undefined) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace is unavailable.')
+    const resolved = await realpath(root).catch(() => undefined)
+    if (resolved === undefined) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace directory is unavailable.')
+    return resolved
+  }
+
+  private async absoluteWorkspacePath(sessionId: string, path: string, signal: AbortSignal): Promise<string> {
+    if (isAbsolute(path)) return path
+    return resolve(await this.absoluteWorkspaceRoot(sessionId, signal), path)
+  }
+
+  /**
    * Dispatch a workspace-file call, re-rooting a path written against the Session's current
    * directory onto the header root the Host resolves against.
    *
@@ -726,11 +832,22 @@ export class HarnessRemoteBridge {
    * path misses, the original path is tried so a file created before the change still opens.
    */
   private async dispatchWorkspaceFile(endpoint: string, payload: unknown, signal: AbortSignal): Promise<TypertRpcResult> {
+    // DSH 0.4 resolves and authorizes the location itself. The Host bridge has
+    // already translated older peers into that shape, so there is no second
+    // Session-relative containment check to perform here.
+    if (isDshV04OrNewer(this.harnessVersion)) {
+      return this.gateway.dispatch(endpoint, payload, signal)
+    }
     if (!WORKSPACE_FILE_READ_ENDPOINTS.has(endpoint) || this.workspaceRoot === undefined) {
       return this.gateway.dispatch(endpoint, payload, signal)
     }
     const location = workspaceFileLocation(payload)
-    if (location === undefined) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace locator is missing.')
+    if (location === undefined) {
+      // Pre-0.4 search has no path argument and searches the authorized
+      // Session workspace on the Host.
+      if (endpoint === 'workspaceFiles/search') return this.gateway.dispatch(endpoint, payload, signal)
+      throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace locator is missing.')
+    }
     const cwd = await this.workspaceRoot(location.sessionId, signal)
     if (!cwd) throw new RpcError('WORKSPACE_UNAVAILABLE', 'The workspace is unavailable.')
     const root = await realpath(cwd).catch(() => undefined)
@@ -932,27 +1049,82 @@ function requestedMaxMessages(payload: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
 }
 
-/** Session id and path carried by a workspace-file call, in any of the wire shapes DSH has used. */
+interface WorkspaceFileCall {
+  sessionId: string
+  args: Record<string, unknown>
+  path?: string
+  location?: { path: string; hostId?: string }
+}
+
+/** The absolute location DSH 0.4 uses for a workspace-file target, when the payload carries one. */
+function workspaceFileLocationValue(value: unknown): { path: string; hostId?: string } | undefined {
+  if (!isRecord(value) || typeof value.path !== 'string' || value.path.length === 0) return undefined
+  if (Object.hasOwn(value, 'hostId') && value.hostId !== undefined
+    && (typeof value.hostId !== 'string' || value.hostId.length === 0)) return undefined
+  return {
+    path: value.path,
+    ...(typeof value.hostId === 'string' ? { hostId: value.hostId } : {}),
+  }
+}
+
+/**
+ * Session id and target carried by a workspace-file call, in every wire shape
+ * DSH has used: named arguments with a relative `path`, named arguments with
+ * the 0.4 `location`, and the positional rc.2 arrays.
+ */
+function workspaceFileCall(payload: unknown): WorkspaceFileCall | undefined {
+  if (!isRecord(payload)) return undefined
+  if (Array.isArray(payload.args)) {
+    const first = payload.args[0]
+    if (typeof first === 'string') {
+      const second = payload.args[1]
+      const third = payload.args[2]
+      if (typeof second === 'string') {
+        return { sessionId: first, path: second, args: { options: third } }
+      }
+      if (isRecord(second)) {
+        const location = workspaceFileLocationValue(second)
+        if (location !== undefined) {
+          return {
+            sessionId: first,
+            path: location.path,
+            location,
+            args: isRecord(third) ? { options: third, request: third } : {},
+          }
+        }
+        // The pre-0.4 search signature was (session, request). Keep the request
+        // so a 0.4 Host can attach the Session's root as its location.
+        return { sessionId: first, args: { request: second } }
+      }
+      return undefined
+    }
+    if (!isRecord(first)) return undefined
+    return workspaceFileCall({ args: first })
+  }
+  const candidate = isRecord(payload.args) ? payload.args : isRecord(payload.request) ? payload.request : payload
+  const sessionId = [candidate.workspaceFileScopeId, candidate.workspaceFileScope, candidate.sessionId, candidate.agentId]
+    .find(value => typeof value === 'string' && value.length > 0)
+  if (typeof sessionId !== 'string') return undefined
+  const location = workspaceFileLocationValue(candidate.location)
+  if (location !== undefined) {
+    return { sessionId, path: location.path, location, args: candidate }
+  }
+  if (typeof candidate.path === 'string' && candidate.path.length > 0) {
+    return { sessionId, path: candidate.path, args: candidate }
+  }
+  // A search request (or any pre-location call) may name only the Session.
+  return { sessionId, args: candidate }
+}
+
+/** Session id and relative/absolute path carried by a legacy workspace-file call. */
 function workspaceFileLocation(payload: unknown): {
   sessionId: string
   path: string
   args: Record<string, unknown>
 } | undefined {
-  if (!isRecord(payload)) return undefined
-  if (Array.isArray(payload.args)) {
-    if (payload.args.length >= 2 && typeof payload.args[0] === 'string' && typeof payload.args[1] === 'string') {
-      return { sessionId: payload.args[0], path: payload.args[1], args: { options: payload.args[2] } }
-    }
-    const first = payload.args[0]
-    if (!isRecord(first)) return undefined
-    return workspaceFileLocation({ args: first })
-  }
-  const candidate = isRecord(payload.args) ? payload.args : isRecord(payload.request) ? payload.request : payload
-  const sessionId = [candidate.workspaceFileScopeId, candidate.workspaceFileScope, candidate.sessionId, candidate.agentId]
-    .find(value => typeof value === 'string' && value.length > 0)
-  const path = candidate.path
-  if (typeof sessionId !== 'string' || typeof path !== 'string' || path.length === 0) return undefined
-  return { sessionId, path, args: candidate }
+  const call = workspaceFileCall(payload)
+  if (call === undefined || call.path === undefined) return undefined
+  return { sessionId: call.sessionId, path: call.path, args: call.args }
 }
 
 /** Rewrite the path in the same wire shape {@link workspaceFileLocation} read it from. */
@@ -1057,7 +1229,8 @@ const EMPTY_ASYNC_ITERABLE: AsyncIterable<unknown> = { async *[Symbol.asyncItera
  */
 function normalizeWorkspaceChangesPayload(endpoint: string, payload: unknown, harnessVersion?: string): unknown {
   if (endpoint !== 'workspaceFiles/changes' || !requiresWorkspaceChangePath(harnessVersion)) return payload
-  if (!isRecord(payload) || !isRecord(payload.args) || Object.hasOwn(payload.args, 'path')) return payload
+  if (!isRecord(payload) || !isRecord(payload.args)) return payload
+  if (Object.hasOwn(payload.args, 'path') || isRecord(payload.args.location)) return payload
   return { ...payload, args: { ...payload.args, path: '.' } }
 }
 
@@ -1089,11 +1262,24 @@ function isDshV02OrNewer(version: string | undefined): boolean {
   return Number(match[1]) === 0 && Number(match[2]) >= 2
 }
 
+function isDshV04OrNewer(version: string | undefined): boolean {
+  const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
+  if (match === null) return false
+  return Number(match[1]) === 0 && Number(match[2]) >= 4
+}
+
 function requiresWorkspaceChangePath(version: string | undefined): boolean {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
   if (match === null) return false
   return Number(match[1]) === 0
     && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) >= 2)
+}
+
+/** The line/byte window carried by a legacy `options` or positional argument. */
+function rangeOf(value: unknown): unknown {
+  if (!isRecord(value)) return undefined
+  if (value.range !== undefined) return value.range
+  return value.offset !== undefined || value.limit !== undefined ? value : undefined
 }
 
 async function dispatchCommandForHost(

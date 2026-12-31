@@ -5,18 +5,19 @@
 本仓库只实现以下内容：
 
 - DeepSeek Harness Plugin（常驻 Host + 本地 Remote 工作区入口，无用户可见的 Client 模式）
-- Android Client（账号授权 + Adaptive transport + rc.2 ApiProxy / v0.1.2 Typert Remote 双数据面 + 可选 Codex Remote）
+- 账号级浏览器工作区/PWA（Host 维护的长期链接、Host 管理页、删除 Host、逐 Host 的 DSH Web 代理与安装入口）
 - VS Code Client（账号授权 + Host 信任固定 + rc.2 ApiProxy / v0.1.2 Typert Remote 会话/Prompt）
 - `protocol`、`crypto`、`webrtc`、`client-core` 等共享包
 - 用于客户端和插件联调的 Mock Host
 
-本仓库另提供 [自部署 Server](../apps/server/README.zh.md)：多账号（环境变量配置种子账号）鉴权、设备注册与凭据、Control/Relay，以及登录和设备状态页。
+本仓库另提供 [自部署 Server](../apps/server/README.zh.md)：多账号（环境变量配置种子账号）鉴权、设备注册与凭据、Control/Relay，以及账号级浏览器工作区 Host 管理页和可安装 PWA。网页端不提供登录；Host 用 DSH 的 DeepSeek 账号授权，浏览器只能通过 Host 的长期链接进入。
 
-完整多账号能力中的 Remote Web 会话 UI 和 Admin 尚未纳入当前 Server 实现；本仓库的 Server 保持独立进程，不扩展为完整站点。
+上游自定义的 Remote Web 会话站点和 Admin 后端仍未纳入本仓库；自部署 Server 的浏览器工作区复用各 Host 自己的 DSH Web 前端，而不是复制上游站点。Android Client 已在 0.6.3 移除，移动端改用浏览器 PWA。
 
 ## 权威文档
 
 - [Server 设计说明](server.md)：定义外部 Server 的职责、API、安全边界、数据模型和部署要求；完整站点设计；自部署实现见上述运行文档。
+- [浏览器工作区](browser-workspace.md)：账号级链接、Host 选择、PWA 安装、DS 账号授权与 Server 信任边界。
 - [Host Plugin 接入指南](plugin-integration.md)：定义账号登录、Host 授权注册、设备凭证轮换、WebSocket 和本地状态隔离要求。
 - [Remote Protocol v1](protocol.md)：定义 Host、Server、Client 的线协议，是本仓库 Plugin、Client 和共享协议包的实现依据。
 - [产品与功能设计](design/README.md)：定义 Plugin、Client 和共享基础能力。
@@ -34,7 +35,7 @@
 - [不变量与已被采纳的决定](decisions.md)：改动身份、角色、控制开关、恢复阶梯、登录绑定、allowlist 或日志前必读。
 - [发布与发版清单](release.md)：包名与归属、五处版本号必须一致、三条硬规则，以及历次发布的实测复盘。
 - [验证历史](validation-history.md)：按日期追加的构建、实机结论与尚未完成的验收边界（当前基线摘要见 [decisions.md](decisions.md)）。
-- [排查记录](incidents/)：按需阅读的历史排查与验收过程（远程 Codex 打不开原生窗口、Android Files/Terminal 接入）；其中的**当前约束**已摘要进 [decisions.md](decisions.md)。
+- [排查记录](incidents/)：按需阅读的历史排查与验收过程（包含已移除 Android 客户端的历史排查）；其中的**当前约束**已摘要进 [decisions.md](decisions.md)。
 - [升级说明](upgrade-0.2.0.md)：从旧版本升级时的行为变化（[0.1.7 说明](upgrade-0.1.7.md)）。
 
 ## 阅读路径
@@ -50,4 +51,9 @@
 
 文档优先级：`protocol.md` 的线协议约束高于示例代码；Server 设计发生变化时必须同步检查协议兼容性和版本号。
 
-2026-09-20 原生侧栏扩展：官方文件树/只读预览、默认开启且可在详细 Remote 设置中关闭的终端，以及受限 loopback HTTP/WebSocket 预览，配置与边界见根 README，线协议见 `protocol.md`。完整 Server 仍只转发密文，不代理预览 HTTP 明文。
+2026-12-31 0.6.3 发布前微调：GitHub 胶囊文字按 Overpass 字体度量光学居中，Host 管理页 / 无访问页标题降到 32px，产品图重建为 1680×762；npm tarball 已按 0.6.3 打包。
+2026-12-31 ICME 2027 风格调整：`/` 与 `/app/remote/` 改用内嵌 Overpass、海军蓝/青蓝、浅蓝渐变首屏卡片、内嵌圆角海军蓝产品面板、白色图标卡片与深海军蓝页脚，替换纯黑产品区；首页产品截图同步更新，亮/暗主题与移动端保留。
+2026-12-31 Apple 风格重绘与按钮统一：`/` 与 `/app/remote/` 改为冷灰画布、单一系统蓝、SF Pro、24px 卡片、999px 胶囊按钮、500ms 缓动与真实产品截图，亮/暗与移动端保留；插件工作区弹窗的复制/打开/重新生成按钮统一为 116×36。
+2026-12-31 网页登录移除与长期 Host 链接：网页端 DeepSeek 辅助登录和 `/app/login` 已删除；Host 只在本地生成 256 位密钥并向 Server 注册摘要，浏览器通过 `#key=` 长期链接进入，Host 可轮换密钥，账号可在 `/app/remote/` 删除 Host。浏览器打开的 DSH 工作区只显示当前已连接 Host。
+2026-12-31 账号级浏览器工作区/PWA：Host 以自身的 Remote Client 身份接入 Host，并把该 Host 的 DSH Web 前端代理到 `/app/remote/<hostId>/`。浏览器只持有 Server 会话；DS token 不离开 Host。Server 因此是这段浏览器腿的受信终止点；Relay Gateway 在插件客户端之间仍只转发密文，loopback 预览也不经该代理。Android Client 在 0.6.3 移除。
+2026-09-20 原生侧栏扩展：官方文件树/只读预览、默认开启且可在详细 Remote 设置中关闭的终端，以及受限 loopback HTTP/WebSocket 预览，配置与边界见根 README，线协议见 `protocol.md`。

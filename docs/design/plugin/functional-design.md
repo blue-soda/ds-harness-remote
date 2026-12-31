@@ -240,4 +240,4 @@ alpha 的 eventId/clientId 关联由官方 Gateway 验证。状态按 `connectio
 - loopback status 事件流首帧即完整 status、仅在变化时推送、空闲保活、客户端断开后停止采样，
   并且事件流不可用时降级到 unary `status`、不会在可用时读取 unary `status`。
 
-Android 和 VS Code Client 使用相同 rc.2 ApiProxy / v0.1.2 alpha.1–rc.1、v0.1.5 rc.1 与 v0.1.6 alpha.1 Typert Remote capability 探测；其 UI 和生命周期独立，不构成 Desktop Plugin 的组件兼容要求。
+VS Code Client 使用相同 rc.2 ApiProxy / v0.1.2 alpha.1–rc.1、v0.1.5 rc.1 与 v0.1.6 alpha.1 Typert Remote capability 探测；其 UI 和生命周期独立，不构成 Desktop Plugin 的组件兼容要求。Android 客户端已在 0.6.3 移除，浏览器工作区通过 Host 的 DSH Web 前端进入。

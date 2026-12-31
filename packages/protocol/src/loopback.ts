@@ -14,7 +14,16 @@ const target = {
 /** Every handle is local to one authenticated encrypted connection. No URL/host/DNS input. */
 export const loopbackRequestSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('describe') }).strict(),
-  z.object({ op: z.literal('http.open'), id, ...target, method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']), body: data.optional() }).strict(),
+  z.object({
+    op: z.literal('http.open'), id, ...target,
+    method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']),
+    body: data.optional(),
+    /** When true, the request stays open for `http.write`/`http.end`; the response follows `http.head`. */
+    stream: z.literal(true).optional(),
+  }).strict(),
+  z.object({ op: z.literal('http.write'), id, data }).strict(),
+  z.object({ op: z.literal('http.end'), id }).strict(),
+  z.object({ op: z.literal('http.head'), id }).strict(),
   z.object({ op: z.literal('http.read'), id }).strict(),
   z.object({ op: z.literal('close'), id }).strict(),
   z.object({ op: z.literal('ws.open'), id, ...target, protocols: z.array(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/)).max(16) }).strict(),

@@ -96,7 +96,9 @@ export class Gateway {
       for (const role of DEVICE_ROLES) this.disconnect(peerKey(account, id, role), 'AUTH_INVALID')
     }
     server.on('upgrade', (req, socket, head) => {
-      if (req.url !== '/ws/v1/connect' || (req.headers.origin && req.headers.origin !== origin) || this.wss.clients.size >= 256) {
+      // Another listener owns browser tunnel upgrades under /app/remote/.
+      if (req.url !== '/ws/v1/connect') return
+      if ((req.headers.origin && req.headers.origin !== origin) || this.wss.clients.size >= 256) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return
       }
       this.wss.handleUpgrade(req, socket, head, ws => this.accept(ws))

@@ -192,13 +192,13 @@ Server 的 `hello.rejected` 记录被拒 hello 的 `deviceId`、`role` 与 `clie
 - Protocol v1 Control/Relay 与 capability 协商；
 - WebRTC offer/answer/ICE、STUN/TURN 短期 credential 接入；
 - LAN/P2P/TURN 路径识别、DataChannel chunking 与 Relay fallback；
-- Desktop Plugin、Android 和 VS Code Client 的 Adaptive transport 接入；
+- Desktop Plugin 和 VS Code Client 的 Adaptive transport 接入；
 - 所有路径上的 Noise E2EE 与按 connection 隔离。
 
 仍需完成或扩大验证：
 
 - rc.2/alpha.1/alpha.2 真实 Harness 双机与跨网 E2E；
-- Android `react-native-webrtc` 与 Host WebRTC runtime 的真机 P2P/TURN 互操作；
+- 浏览器工作区不建立 WebRTC P2P/TURN，只通过 Relay 连接 Host；Android 客户端已在 0.6.3 移除；
 - 网络切换、休眠/唤醒、长期稳定性和代理环境；
 - control heartbeat、RTT、错误分类和重连后的 stream/history 恢复；
 - 与独立 Server 仓库共享 conformance fixtures。

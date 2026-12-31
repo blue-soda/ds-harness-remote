@@ -19,7 +19,7 @@ DSH Remote 已适配 [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI)。将插�
 安装到同一个 profile：
 
 ```sh
-dsh plugin --profile dsh-tui add -w @blue-soda/dsh-remote@0.6.2
+dsh plugin --profile dsh-tui add -w @blue-soda/dsh-remote@0.6.3
 ```
 
 ## 2. 启动前挂载 Remote carrier
@@ -117,7 +117,7 @@ TUI 会显示二维码，并在二维码下方显示可点击的授权 URL：
 2. 选择需要访问的 Workspace。
 3. 打开或创建 Session，即可继续发送 Prompt。
 
-可以使用安装了 DSH Remote 的 DSH Desktop、Android Client 或 Remote Web 连接。
+可以使用安装了 DSH Remote 的 DSH Desktop、VS Code Client 或账号级浏览器工作区（PWA）连接。
 
 ## 退出登录
 
@@ -134,7 +134,7 @@ TUI 会显示二维码，并在二维码下方显示可点击的授权 URL：
 如果希望先在普通终端中完成登录，可以使用配套 CLI：
 
 ```sh
-npm install -g @blue-soda/dsh-remote@0.6.2
+npm install -g @blue-soda/dsh-remote@0.6.3
 ds-harness-remote login github
 ds-harness-remote status
 dsh-tui

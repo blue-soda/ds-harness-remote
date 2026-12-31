@@ -38,7 +38,7 @@ Plugin 是受控数据网关，不是独立 Agent；除 Host 本地设置可关�
 
 ## 4. 非目标
 
-- Android Client 复用协议，但其真实设备 E2E 验收独立进行。
+- VS Code Client 复用协议，但 Extension Host E2E 验收独立进行。Android 客户端已在 0.6.3 移除；移动端入口改为浏览器工作区 PWA。
 - 不兼容旧 `sessions.* / session.* / permissions.respond / sync.from` 业务协议。
 - 不启动公网监听端口。
 - 不提供 SSH、远程桌面、任意文件系统访问或任意 Harness tool RPC；文件内容仅可由

@@ -1,4 +1,5 @@
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { replaceFile, sweepStaleTemporaries } from './atomic-file.js'
@@ -30,12 +31,18 @@ const credentialSchema = z.object({
   refreshTokenExpiresAt: z.number().int().positive(),
 }).strict()
 
+const browserAccessKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u)
+
 export interface ServerCredentials extends z.infer<typeof credentialSchema> {}
 
 export class ServerCredentialStore {
   private readonly path: string
+  private readonly browserAccessKeyPath: string
 
-  constructor(directory: string) { this.path = join(directory, 'server-credentials.json') }
+  constructor(directory: string) {
+    this.path = join(directory, 'server-credentials.json')
+    this.browserAccessKeyPath = join(directory, 'browser-access.key')
+  }
 
   /** Serialize the complete read/refresh/write transaction across processes.
    *
@@ -88,8 +95,48 @@ export class ServerCredentialStore {
   }
 
   async clear(): Promise<void> {
-    await rm(this.path, { force: true })
+    await Promise.all([
+      rm(this.path, { force: true }),
+      // A browser workspace link is a long-lived credential. Signing out of
+      // Remote must leave no usable key behind on this machine.
+      this.clearBrowserAccessKey(),
+    ])
   }
+
+  /** The local browser workspace key, or undefined when this Host has not issued a link. */
+  async loadBrowserAccessKey(): Promise<string | undefined> {
+    if (!(await exists(this.browserAccessKeyPath))) return undefined
+    await assertPrivateMode(this.browserAccessKeyPath)
+    try {
+      return browserAccessKeySchema.parse((await readFile(this.browserAccessKeyPath, 'utf8')).trim())
+    } catch (error) {
+      throw new ServerCredentialsInvalidError(`browser access key is invalid: ${safeMessage(error)}`)
+    }
+  }
+
+  /**
+   * Return the current key, or create one. `rotate` replaces the key instead of
+   * reusing it; the caller then registers the new digest on the Server, which
+   * drops every browser session the previous key opened.
+   */
+  async ensureBrowserAccessKey(rotate = false): Promise<string> {
+    if (!rotate) {
+      const existing = await this.loadBrowserAccessKey()
+      if (existing !== undefined) return existing
+    }
+    const key = randomBytes(32).toString('base64url')
+    await atomicWrite(this.browserAccessKeyPath, `${key}\n`)
+    return key
+  }
+
+  async clearBrowserAccessKey(): Promise<void> {
+    await rm(this.browserAccessKeyPath, { force: true })
+  }
+}
+
+/** The Server stores only this digest; the key never leaves the Host. */
+export function browserAccessDigest(key: string): string {
+  return createHash('sha256').update(key).digest('hex')
 }
 
 export class ServerCredentialsInvalidError extends Error {

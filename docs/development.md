@@ -11,10 +11,9 @@
 
 ```text
 apps/
-  android/      React Native/Expo Android 客户端（账号授权 + ApiProxy/Typert/CodeX Remote）
   vscode/       VS Code 扩展客户端
   browser/      Chrome/Edge MV3 轻量入口（换凭证 + 打开在线 Host）
-  server/       开源自部署 Server（多账号 Relay、登录/设备页、Docker 部署）
+  server/       开源自部署 Server（多账号 Relay、账号级浏览器工作区/PWA、Docker 部署）
 packages/
   plugin/       核心：Host runtime + Remote 面板 + 原生能力代理（构建产物 dist/ 必须提交）
   protocol/     线协议类型与校验
@@ -33,8 +32,7 @@ docs/           文档区（本文件、协议、设计、排查记录等）
 
 ## 2. 环境与依赖
 
-- 插件工作区使用 Node.js **24.22.3** 和 **pnpm 9.15.4**。官方 DSH 0.3.0-rc.5 源码仓库使用 **pnpm 11.28.5**。
-- Android 开发另需 Android Studio、Android SDK、JDK
+- 插件工作区使用 Node.js **24.22.3** 和 **pnpm 9.15.4**。官方 DSH 源码仓库使用 pnpm 11 系列。
 - Windows 安装脚本会把独立 Node/pnpm/DSH 放到 `%LOCALAPPDATA%\dsh-remote`（`DSH_INSTALL_DIR` 可覆盖）
 
 ```bash
@@ -66,7 +64,7 @@ node packages/plugin/scripts/verify-version-sync.mjs
 
 ### 双实例测试
 
-`scripts/dsh-local-smoke.mjs` 使用官方 DSH CLI、Web 测试 overlay、本仓库的 Server 和已打包的插件。两个 Web 实例和 Server 只监听回环地址，使用端口 63731、63721 和 63701。每次运行在指定根目录下新建独立的 `smoke-*/host`、`smoke-*/client` 和 Server 数据文件。首次安装可能需要访问包仓库。测试使用临时本地账号，无需真实账号或模型密钥。
+`scripts/dsh-local-smoke.mjs` 使用官方 DSH CLI、Web 测试 overlay、本仓库的 Server 和已打包的插件。两个 Web 实例和 Server 只监听回环地址，使用端口 63731、63721 和 63701。每次运行在指定根目录下新建独立的 `smoke-*/host`、`smoke-*/client` 和 Server 数据文件；设置 `DSH_SMOKE_RUN` 可以固定该运行目录。首次安装可能需要访问包仓库。测试使用临时本地账号，无需真实账号或模型密钥。
 
 先按前文构建全仓。将 `DSH_CHECKOUT` 指向官方 `dsh-v0.3.0-rc.5` 检出目录，准备好对应版本的运行依赖与编译后的 `apps/cli/lib/bin.js`。使用官方已发布的同版依赖时，可以从本仓库调用 TypeScript 编译上游 CLI。
 
@@ -84,7 +82,17 @@ node scripts/dsh-local-smoke.mjs "$archive"
 node scripts/dsh-local-smoke.mjs "$archive" --auto
 ```
 
-默认强制 Relay，`--auto` 使用自动选路，以输出的实际传输方式为准。设置 `DSH_SMOKE_PLAYWRIGHT` 为已安装 Playwright 的 `index.mjs` 绝对路径并准备 Chromium，还会在浏览器中关闭首次启动提示，检查状态流、侧栏登录入口和插件详情页设置并保存截图。浏览器还会模拟 DSH 仍有会话但 Remote 授权失败、设备列表为空的情况，确认登录按钮可以重试。两端分别通过本地控制接口选择对方，然后通过原生 API 创建会话、读取事件和测试文件并切回本地。运行后进程关闭，测试目录保留，其中包含临时设备凭据，请勿上传。
+使用已经发布的 DSH 安装（例如 DSH 0.4.0-rc.2）时不需要检出源码。把 `DSH_CLI` 指向该安装的 `lib/bin.js` 即可；脚本从 DSH 包清单读取版本，0.4 使用绝对 `location` 调用工作区文件接口，并额外验证工作区环境、流式会话搜索和归档全部会话。没有 `DSH_CHECKOUT` 时不加载只存在于源码检出的 Web 测试 overlay。
+
+```bash
+export DSH_CLI="<DSH 安装>/node_modules/@deepseek-ai/dsh/lib/bin.js"
+export DSH_REMOTE_TEST_ROOT="$HOME/Workspace/tmp/dsh-test-home"
+export DSH_SMOKE_RUN="$DSH_REMOTE_TEST_ROOT/run-0.4.0"
+node scripts/dsh-local-smoke.mjs "$archive"
+node scripts/dsh-local-smoke.mjs "$archive" --auto
+```
+
+默认强制 Relay，`--auto` 使用自动选路，以输出的实际传输方式为准。设置 `DSH_SMOKE_PLAYWRIGHT` 为已安装 Playwright 的 `index.mjs` 绝对路径并准备 Chromium，还会在浏览器中关闭首次启动提示，检查状态流、侧栏授权入口、插件详情页设置、Remote 面板的紧凑浏览器工作区入口，以及账号级 PWA 的 Host 管理、Service Worker、manifest、经 Server 代理的 Host DSH WebSocket 流和 Host 的 DSH 前端；同时保存截图。未设置 Playwright 时，长期 Host 链接和 PWA 资源仍通过 HTTP 做冒烟检查。浏览器还会模拟 DSH 仍有会话但 Remote 授权失败、设备列表为空的情况，确认登录按钮可以重试。两端分别通过本地控制接口选择对方，然后通过原生 API 创建会话、读取事件和测试文件，检查工作区环境与流式会话搜索并切回本地。Host 端还会经控制接口生成长期浏览器链接，另一个浏览器兑换后打开 `/app/remote/` 的 Host 管理页，再进入该 Host 的 DSH 前端并确认 Remote 只显示当前 Host；随后通过被代理的 DSH Web 上传一个 2 MB 附件，打开 DSH WebSocket 流，最后在 Host 管理页删除 Host 并验证会话被吊销。上传测试同时覆盖已知 `Content-Length` 与分块请求，验证 `http.write`/`http.end`/`http.head` 的流式转发。运行后进程关闭，测试目录保留，其中包含临时设备凭据、`dsh.log` 和浏览器截图，请勿上传。
 
 ### Windows 端到端矩阵（`scripts/remote-e2e.mts`）
 
@@ -110,6 +118,18 @@ node --import tsx/esm scripts/remote-e2e.mts --against=<id|name> browse-codex   
 - 结果三类：断言失败 / 场景抛错是产品问题；`environment-limited` 归因于本机到 Server 的链路或 Codex 前置条件；
 - Client 每次从**本地 shell** 起跑（否则记忆的上次目标会和开机恢复赛跑，结果不可复现）；
 - 冻结用 `NtSuspendProcess` 制造"对端静默"，拨开关是干净断开，两者不同。
+
+## Validation Baseline
+
+当前验证基线（2026-12-31，Remote **0.6.3**）：
+
+- DSH **0.4.0-rc.2** 已完成双实例与生产验证；DSH 0.3.0-rc.5 沿用 0.6.2 的结果，本轮未重跑。
+- 工作区检查：`pnpm -r check` **exit 0**；`pnpm -r test` 在正常私网环境下为 Protocol **234**、Server **64**、Plugin **488 通过 / 3 跳过**。本轮发布前复跑时，本机物理网卡为 CGNAT 且只剩虚拟网卡候选，Plugin 的 2 个 `werift` WebRTC 协商用例超时（其余 486 个通过）；这是本机网络环境限制，未改 WebRTC 代码。
+- 本地双实例（`scripts/dsh-local-smoke.mjs`，DSH 0.4.0-rc.2，强制 Relay）：工作区/会话/事件/文件/环境/搜索/归档，加上紧凑浏览器工作区入口、弹窗按钮统一为 116×36 的断言、长期 Host 链接、PWA assets、账号 Host 管理、删除 Host 后的会话吊销、被代理的 DSH WebSocket、2 MB 上传、Host DSH Web UI，以及只显示当前已连接 Host 的 Remote 状态。当前最后一轮 UI 改动的本地复跑在加载 Host 自己的 DSH Web UI 时遇到 DSH 0.4.0-rc.2 客户端模块 `dsh-typert-registry` 加载失败（Server 侧流程通过）；生产 Host 工作区已实测通过。
+- 网页端不提供登录；`/app/login` 重定向到 `/app/remote/`。Server 端用例覆盖 Host 链接摘要注册、重复摘要冲突、链接兑换、Host 删除与会话吊销、密钥轮换和断开实时连接。
+- Server UI 参考 ICME 2027 的字体、配色与版式：内嵌 Overpass 字体（SIL OFL 1.1）、海军蓝 `#182a54` 与青蓝 `#0d7f96` / `#1593ab`、浅蓝 `#e9f3fa` 首屏、内嵌圆角海军蓝产品面板、白色卡片与深海军蓝页脚；亮/暗主题与移动端保留，产品图更新为 `1680×762`。设计约束见 [apps/server/DESIGN.md](../apps/server/DESIGN.md)，字体授权在 `apps/server/web/public/fonts/overpass-OFL.txt`。
+- 生产 `https://sakakibara.ink:8443`：Desktop Host 0.6.3（DSH 0.4.0-rc.2）在线；长期 Host 链接、Host 管理、真实 DSH Web UI 和“已连接当前 Host”状态已实测，公开首页与无会话账号页符合预期。首页与 Host 管理页的 ICME 2027 风格、内嵌 Overpass 字体与更新后的产品图已实测；网页登录页已移除。生产未执行删除 Host 或重新生成链接。
+- 详情和边界见[验证历史](validation-history.md)、[兼容性说明](compatibility.zh.md)与[浏览器工作区](browser-workspace.md)。Android 客户端已在 0.6.3 移除。
 
 ## 5. 运维
 
@@ -144,8 +164,8 @@ node apps/server/dist/main.js          # 或 systemd 服务 / Docker Compose
 ```
 
 配置见 `apps/server/README.zh.md` 与 `apps/server/.env`（**不得提交**）。关键环境变量：
-`DSH_SERVER_DEEPSEEK_LOGIN=on`、`DSH_SERVER_PASSWORD_LOGIN`、`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS`、
-`DSH_SERVER_RATE_API|LOGIN|DEEPSEEK|REGISTER|OAUTH`（每 IP 每 60 秒）、
+`DSH_SERVER_DEEPSEEK_LOGIN=on`、`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS`、
+`DSH_SERVER_RATE_API|DEEPSEEK|BROWSERACCESSREGISTER|BROWSERACCESSREDEEM`（每 IP 每 60 秒）、
 `DSH_SERVER_HEARTBEAT_INTERVAL_MS`（默认 20000）、`DSH_SERVER_PEER_TIMEOUT_MS`（默认 45000，**必须 ≥ 2×interval**，否则启动即失败）、
 `DSH_SERVER_LOG_FILE` / `DSH_SERVER_LOG_MAX_BYTES` / `DSH_SERVER_LOG_FILES`。
 
@@ -154,7 +174,7 @@ node apps/server/dist/main.js          # 或 systemd 服务 / Docker Compose
 - **部署极易落后**：先 `git log -1` 确认提交，再构建、再重启；构建失败不要重启。核对
   `grep -c DSH_SERVER_RATE_ apps/server/dist/server.js` 是否为 1，否则跑的还是旧代码；
 - 若远端 checkout 的 `origin` 指向上游仓库，`git pull --ff-only` 会**静默失败**——用正确的远端（如 `fork`）；
-- 状态文件 `/var/lib/ds-harness-remote/state.json`，删设备行前**停服务 + 备份**；只删白名单外的设备行与其令牌；
+- 状态文件 `/var/lib/ds-harness-remote/state.json`；删除 Host 优先使用 `/app/remote/` 的“删除 Host”（会断开连接并吊销来源会话）；直接编辑状态文件前必须**停服务 + 备份**；
 - 日志 `/var/lib/ds-harness-remote/logs/server.log`（一行一条 JSON，自动轮转、总量有界）；
   只记标识符与结果码，**不写令牌、私钥、握手字节**；
 - 设备行清理要按**设备族**判断：同批次只要有一行在线就全部保留，否则会误删正在使用的设备。

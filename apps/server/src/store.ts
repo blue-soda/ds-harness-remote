@@ -21,6 +21,17 @@ const savedDeviceSchema = z.object({
   // "yes", which is what they meant.
   hostControl: z.boolean().default(true),
   lastSeenAt: z.number(),
+  /**
+   * SHA-256 of the Host-local browser workspace key. The key itself never
+   * leaves the Host, so a Server state file only contains this digest.
+   */
+  browserAccessHash: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
+  /**
+   * Server-owned client identity (currently the Remote Web browser bridge). It is hidden from normal
+   * device lists and host discovery but remains resolvable so a Host can validate the peer it is asked
+   * to admit. Absent for every device the user registered.
+   */
+  managed: z.string().max(64).optional(),
 })
 /**
  * One account's credentials and its own device/token namespace. Accounts are
@@ -40,9 +51,25 @@ const savedAccountSchema = z.object({
    */
   oauthLinks: z.record(z.number()).default({}),
 })
+const savedWebSessionSchema = z.object({
+  account: z.string(),
+  expires: z.number(),
+  /**
+   * Host whose browser workspace key issued this session. Rotating that key,
+   * or removing the Host, revokes every session it opened.
+   */
+  sourceDeviceId: z.string().optional(),
+})
 const stateSchema = z.object({
   version: z.literal(2),
   accounts: z.record(savedAccountSchema),
+  /**
+   * Long-lived browser sessions created by a Host-issued workspace link. The
+   * PWA uses these so closing the app or restarting the Server does not force
+   * the user back through a fresh link. Only token digests are stored; the
+   * cookie value itself never reaches disk.
+   */
+  webSessions: z.record(savedWebSessionSchema).default({}),
 })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedAccount = z.infer<typeof savedAccountSchema>
@@ -58,18 +85,26 @@ type SavedAccount = z.infer<typeof savedAccountSchema>
  * fails on an old file.
  */
 function loadState(file: string): z.infer<typeof stateSchema> {
-  if (!existsSync(file)) return { version: 2, accounts: {} }
+  if (!existsSync(file)) return { version: 2, accounts: {}, webSessions: {} }
   let raw: unknown
   try { raw = JSON.parse(readFileSync(file, 'utf8')) } catch { throw new Error(`${file} is not valid JSON.`) }
   const parsed = stateSchema.safeParse(raw)
-  if (parsed.success) return parsed.data
+  if (parsed.success) {
+    // Sessions created by the removed web-login/ticket paths have no Host
+    // source. They are not part of the current trust model, so they do not
+    // survive an upgrade; a user opens a Host link again to renew access.
+    for (const [key, session] of Object.entries(parsed.data.webSessions)) {
+      if (session.sourceDeviceId === undefined) delete parsed.data.webSessions[key]
+    }
+    return parsed.data
+  }
   const legacy = z.object({ version: z.literal(1), account: z.string() }).safeParse(raw)
   if (legacy.success) {
     let backup = `${file}.v1.bak`
     for (let ordinal = 2; existsSync(backup); ordinal += 1) backup = `${file}.v1.bak${ordinal}`
     renameSync(file, backup)
     console.warn(`Remote Server: ${file} used the single-account format; kept it as ${backup} and started with no accounts.`)
-    return { version: 2, accounts: {} }
+    return { version: 2, accounts: {}, webSessions: {} }
   }
   throw new Error(`${file} is not a recognised state file; refusing to overwrite it.`)
 }
@@ -81,6 +116,8 @@ function loadState(file: string): z.infer<typeof stateSchema> {
 export class Store {
   private state: z.infer<typeof stateSchema>
   onInvalidate: (id: string, account: string) => void = () => {}
+  /** Called after a password change, so process-local browser sessions can be dropped too. */
+  onPasswordChanged: (account: string) => void = () => {}
 
   constructor(private readonly file: string) {
     this.state = loadState(file)
@@ -95,6 +132,95 @@ export class Store {
 
   /** Accounts known to this server, newest last. */
   listAccounts(): string[] { return Object.keys(this.state.accounts) }
+
+  /** Issue a long-lived browser session for one Host link; only its digest is persisted. */
+  createWebSession(accountName: string, ttlMs: number, sourceDeviceId?: string): string {
+    if (this.account(accountName) === undefined) throw new ApiError('AUTH_INVALID', 401)
+    for (const [key, session] of Object.entries(this.state.webSessions)) {
+      if (session.expires <= Date.now()) delete this.state.webSessions[key]
+    }
+    if (Object.keys(this.state.webSessions).length >= 4096) throw new ApiError('RATE_LIMITED', 429)
+    const value = secret()
+    this.state.webSessions[hash(value)] = {
+      account: accountName,
+      expires: Date.now() + ttlMs,
+      ...(sourceDeviceId === undefined ? {} : { sourceDeviceId }),
+    }
+    this.save()
+    return value
+  }
+
+  /** Resolve a persistent browser session, dropping it once it has expired. */
+  resolveWebSession(value: string): string | undefined {
+    const digest = hash(value)
+    const session = this.state.webSessions[digest]
+    if (session === undefined) return undefined
+    if (session.expires <= Date.now()) {
+      delete this.state.webSessions[digest]
+      this.save()
+      return undefined
+    }
+    return session.account
+  }
+
+  /** Revoke one persistent browser session. */
+  revokeWebSession(value: string): void {
+    const digest = hash(value)
+    if (this.state.webSessions[digest] === undefined) return
+    delete this.state.webSessions[digest]
+    this.save()
+  }
+
+  /** Remove every browser session opened from one Host's workspace link. */
+  private dropWebSessionsFromDevice(deviceId: string): void {
+    for (const [key, session] of Object.entries(this.state.webSessions)) {
+      if (session.sourceDeviceId === deviceId) delete this.state.webSessions[key]
+    }
+  }
+
+  /** The Host that presented this browser workspace key digest, if it is still active. */
+  findByBrowserAccessHash(digest: string): SavedDevice | undefined {
+    for (const account of Object.values(this.state.accounts)) {
+      for (const device of Object.values(account.devices)) {
+        if (!device.revoked && device.managed === undefined && device.browserAccessHash === digest) return device
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Register or rotate a Host's browser workspace key digest.
+   *
+   * A digest belongs to exactly one device. Allowing it on several would let a
+   * Host in one account claim a link issued by another account. A changed
+   * digest immediately drops the sessions opened from the previous key.
+   */
+  setBrowserAccessHash(accountName: string, deviceId: string, digest: string): void {
+    const device = this.get(deviceId, accountName)
+    if (device.managed !== undefined) throw new ApiError('DEVICE_NOT_FOUND', 404)
+    for (const account of Object.values(this.state.accounts)) {
+      for (const other of Object.values(account.devices)) {
+        if (other.descriptor.deviceId !== deviceId && other.browserAccessHash === digest) {
+          throw new ApiError('BROWSER_ACCESS_CONFLICT', 409)
+        }
+      }
+    }
+    if (device.browserAccessHash !== digest) {
+      this.dropWebSessionsFromDevice(deviceId)
+      device.browserAccessHash = digest
+      this.save()
+    }
+  }
+
+  /** Remove a Host's browser workspace key and every session it opened. */
+  clearBrowserAccessHash(accountName: string, deviceId: string): void {
+    const device = this.get(deviceId, accountName)
+    this.dropWebSessionsFromDevice(deviceId)
+    if (device.browserAccessHash !== undefined) {
+      delete device.browserAccessHash
+      this.save()
+    }
+  }
 
   /** The account an external identity is bound to, if any. */
   findAccountByOAuth(link: string): string | undefined {
@@ -139,6 +265,14 @@ export class Store {
       existing.verifier = verifier
       for (const id of Object.keys(existing.devices)) this.onInvalidate(id, name)
       existing.tokens = {}
+      // Long-lived PWA sessions are an account credential too: a password change
+      // must not leave a browser signed in with the old key.
+      for (const [key, session] of Object.entries(this.state.webSessions)) {
+        if (session.account === name) delete this.state.webSessions[key]
+      }
+      this.save()
+      this.onPasswordChanged(name)
+      return
     }
     this.save()
   }
@@ -152,12 +286,12 @@ export class Store {
 
   /** Number of active (non-revoked) devices on an account. */
   deviceCount(name: string): number {
-    return Object.values(this.account(name)?.devices ?? {}).filter(d => !d.revoked).length
+    return Object.values(this.account(name)?.devices ?? {}).filter(d => !d.revoked && d.managed === undefined).length
   }
 
   /** Devices of one account, excluding revoked ones. */
   devicesFor(name: string): SavedDevice[] {
-    return Object.values(this.account(name)?.devices ?? {}).filter(d => !d.revoked)
+    return Object.values(this.account(name)?.devices ?? {}).filter(d => !d.revoked && d.managed === undefined)
   }
 
   /**
@@ -175,14 +309,14 @@ export class Store {
 
   /** Every non-revoked device on the server, across accounts. */
   list(): SavedDevice[] {
-    return Object.values(this.state.accounts).flatMap(a => Object.values(a.devices)).filter(d => !d.revoked)
+    return Object.values(this.state.accounts).flatMap(a => Object.values(a.devices)).filter(d => !d.revoked && d.managed === undefined)
   }
 
   /**
    * Register a device on an account. The device namespace is per account, so the
    * same machine may hold a device on several accounts.
    */
-  register(accountName: string, descriptor: AccountDeviceDescriptor): ReturnType<Store['issue']> {
+  register(accountName: string, descriptor: AccountDeviceDescriptor, managed?: string): ReturnType<Store['issue']> {
     const account = this.account(accountName)
     if (account === undefined) throw new ApiError('AUTH_INVALID', 401)
     const old = account.devices[descriptor.deviceId]
@@ -194,6 +328,11 @@ export class Store {
     // an id from being taken over now that no role pins a device.
     if (old && old.descriptor.identityKey !== descriptor.identityKey) throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
     if (!old && Object.values(account.devices).length >= 256) throw new ApiError('RATE_LIMITED', 429)
+    // A fresh device authorization is a new security boundary. A browser link
+    // issued before it must not silently stay valid: its key is rotated on the
+    // Host side and every browser session it opened is dropped here.
+    if (old !== undefined) this.dropWebSessionsFromDevice(descriptor.deviceId)
+    const managedOwner = managed ?? old?.managed
     account.devices[descriptor.deviceId] = {
       account: accountName,
       descriptor,
@@ -201,6 +340,7 @@ export class Store {
       // Signing in again must not silently switch control back on.
       hostControl: old?.hostControl ?? true,
       lastSeenAt: old?.lastSeenAt ?? 0,
+      ...(managedOwner === undefined ? {} : { managed: managedOwner }),
     }
     this.invalidate(descriptor.deviceId, accountName)
     return this.issue(accountName, descriptor.deviceId)
@@ -262,6 +402,11 @@ export class Store {
     this.save()
   }
 
+  /** Register or refresh a Server-owned browser bridge identity without adding it to user device lists. */
+  registerManaged(accountName: string, descriptor: AccountDeviceDescriptor, kind: string): ReturnType<Store['issue']> {
+    return this.register(accountName, descriptor, kind)
+  }
+
   /**
    * Remove a device from its account for good.
    *
@@ -283,6 +428,7 @@ export class Store {
 
   revoke(id: string): void {
     const device = this.get(id)
+    this.dropWebSessionsFromDevice(id)
     delete this.account(device.account)!.devices[id]
     this.invalidate(id, device.account)
   }

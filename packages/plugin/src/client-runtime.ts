@@ -203,6 +203,10 @@ export interface HostAuthorizationControl {
     }>
   }
   hasStoredAuthorization?(): Promise<boolean>
+  /** Return the Host-local browser workspace key; `rotate` replaces the old one. */
+  browserAccessKey?(options: { rotate?: boolean }): Promise<string>
+  /** Revoke every browser session opened from this Host. */
+  revokeBrowserAccess?(): Promise<void>
   /** How the stored Server authorization was obtained. */
   authorizationMethod?(): Promise<string | undefined>
   /** Record, on the Server, whether this machine accepts control. */

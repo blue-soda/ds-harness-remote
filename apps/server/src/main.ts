@@ -11,25 +11,6 @@ function optionalPositiveInteger(name: string): number | undefined {
 }
 const port = Number(process.env.DSH_SERVER_PORT ?? '8080')
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid DSH_SERVER_PORT.')
-const registrationCode = process.env.DSH_SERVER_REGISTRATION_CODE
-if (registrationCode !== undefined && registrationCode.trim().length < 12) {
-  throw new Error('DSH_SERVER_REGISTRATION_CODE must be at least 12 characters when set.')
-}
-/** QR OAuth: `auto` prefers GitHub, then WeChat, and is otherwise disabled. */
-const oauthProvider = (process.env.DSH_SERVER_OAUTH_PROVIDER ?? 'auto').trim()
-if (!['auto', 'github', 'wechat', 'mock', 'off'].includes(oauthProvider)) {
-  throw new Error('DSH_SERVER_OAUTH_PROVIDER must be one of: auto, github, wechat, mock, off.')
-}
-const githubClientId = process.env.DSH_SERVER_GITHUB_CLIENT_ID?.trim()
-const githubClientSecret = process.env.DSH_SERVER_GITHUB_CLIENT_SECRET?.trim()
-if (oauthProvider === 'github' && (githubClientId === undefined || githubClientId === '' || githubClientSecret === undefined || githubClientSecret === '')) {
-  throw new Error('DSH_SERVER_GITHUB_CLIENT_ID and DSH_SERVER_GITHUB_CLIENT_SECRET are required when DSH_SERVER_OAUTH_PROVIDER=github.')
-}
-const wechatAppId = process.env.DSH_SERVER_WECHAT_APP_ID?.trim()
-const wechatAppSecret = process.env.DSH_SERVER_WECHAT_APP_SECRET?.trim()
-if (oauthProvider === 'wechat' && (wechatAppId === undefined || wechatAppId === '' || wechatAppSecret === undefined || wechatAppSecret === '')) {
-  throw new Error('DSH_SERVER_WECHAT_APP_ID and DSH_SERVER_WECHAT_APP_SECRET are required when DSH_SERVER_OAUTH_PROVIDER=wechat.')
-}
 const dataFile = resolve(process.env.DSH_SERVER_DATA_FILE ?? 'data/state.json')
 const logFile = process.env.DSH_SERVER_LOG_FILE?.trim()
 const logMaxBytes = optionalPositiveInteger('DSH_SERVER_LOG_MAX_BYTES')
@@ -43,14 +24,6 @@ const app = createRemoteServer({
   password: process.env.DSH_SERVER_PASSWORD ?? '',
   publicUrl: process.env.DSH_SERVER_PUBLIC_URL ?? `http://localhost:${port}`,
   dataFile,
-  ...(registrationCode === undefined || registrationCode.trim() === '' ? {} : { registrationCode: registrationCode.trim() }),
-  oauth: {
-    provider: oauthProvider as 'auto' | 'github' | 'wechat' | 'mock' | 'off',
-    ...(githubClientId === undefined || githubClientId === '' ? {} : { githubClientId }),
-    ...(githubClientSecret === undefined || githubClientSecret === '' ? {} : { githubClientSecret }),
-    ...(wechatAppId === undefined || wechatAppId === '' ? {} : { appId: wechatAppId }),
-    ...(wechatAppSecret === undefined || wechatAppSecret === '' ? {} : { appSecret: wechatAppSecret }),
-  },
   // Lifecycle log beside the state file unless the operator points it elsewhere. Rotation caps
   // the size, so diagnostics cannot grow without bound.
   log: {
@@ -62,10 +35,10 @@ const app = createRemoteServer({
     ...(heartbeatIntervalMs === undefined ? {} : { intervalMs: heartbeatIntervalMs }),
     ...(peerTimeoutMs === undefined ? {} : { peerTimeoutMs }),
   },
-  // Scanning a code may create an account only when the operator opts in.
-  oauthCreatesAccounts: process.env.DSH_SERVER_OAUTH_CREATES_ACCOUNTS === 'true',
-  // QR-only deployments keep one sign-in path, so no password can diverge.
-  passwordLoginDisabled: process.env.DSH_SERVER_PASSWORD_LOGIN === 'off',
+  // The Server has no human web login. Accounts are entered through a Host
+  // that is authorized with the DeepSeek account DSH itself is using, and a
+  // browser enters through that Host's long-lived workspace link.
+  passwordLoginDisabled: true,
   // DeepSeek account login is opt-in: it mounts an endpoint and calls the
   // account platform, so it stays off until an operator asks for it.
   ...(process.env.DSH_SERVER_DEEPSEEK_LOGIN === 'on'

@@ -1,13 +1,10 @@
 /**
  * DeepSeek account verification for the self-hosted Server.
  *
- * A DSH Host signs in to the DeepSeek account platform with a browser
- * authorization and holds an account grant. This module lets the Server confirm
- * that grant *itself*, so a client cannot simply claim someone else's account id:
- * the plugin hands over the grant, the Server asks the platform who it belongs
- * to, and then discards it. The grant is never persisted.
+ * A DSH Host signs in to the DeepSeek account platform and holds an account
+ * grant. This module confirms that grant and asks the platform who it belongs
+ * to; the grant is never persisted by the Server.
  */
-
 /** Stable account identity produced by the platform. */
 export interface DeepSeekIdentity {
   /** Platform `id`, the stable account identifier a binding is keyed on. */

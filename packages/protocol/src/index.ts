@@ -111,6 +111,8 @@ export const rpcMethods = [
   'harness.remote.stream.open',
   'harness.remote.stream.close',
   'loopback.call',
+  'remoteWeb.describe',
+  'remoteWeb.call',
   'fileviewer.call',
   'codex.app.call',
   'codex.app.respond',

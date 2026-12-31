@@ -1,8 +1,24 @@
 # Changelog
 
-## 0.6.2 - Unreleased
+## 0.6.3 - 2026-12-31
+
+- Add the account-level **browser workspace** PWA at `/app/remote/`, including a Host manager, installable manifest, pass-through service worker and per-Host DSH Web proxy. A Host authorized to an account generates a 256-bit workspace key locally, registers only its SHA-256 digest with the Server, and exposes a long-lived link and QR code in the URL fragment. Opening the link creates a 30-day HttpOnly session; the link can be reopened without asking the Host for a new one.
+- Keep the browser workspace entry behind a compact button in the Host's Remote panel, with the complete link, QR code, copy/open actions and one-click regeneration in a dialog. The dialog's copy, open and regenerate buttons share one fixed size, and regenerating rotates the Host key and revokes every browser session opened from the old link.
+- Manage Hosts from `/app/remote/`: delete a Host to remove it from the account, disconnect it immediately and revoke browser sessions opened from its link. The page no longer has a logout button, and `/app/login` redirects to `/app/remote/`.
+- In a browser workspace, the Host Remote panel now shows “Connected to <Host> Host” and hides the Host picker, link button and other-Host entry points. The Server stamps `dsh-remote-host-id` and `dsh-remote-host-name` into proxied DSH HTML for that context.
+- Redesign `/` and `/app/remote/` in an ICME 2027-inspired style: bundled Overpass type, navy and teal palette, pale-blue hero card, inset rounded navy product panel, white icon cards and a deep-navy footer; light/dark themes, mobile layout and the removal of the original-author credit are kept. The landing product screenshot is regenerated from the new Host manager. The header GitHub label is optically centered with Overpass metric overrides, and the Host manager and access-required titles are reduced to 32px.
+- Remove the human web login: the DeepSeek-assisted web flow, password and QR login UI, `/app/login` page and `/app/remote/` logout control are gone. Production mounts only the Host's DeepSeek authorization endpoint; account-password, registration-code and OAuth endpoints remain only as test/interoperability scaffolding.
+- Add the Host-side DSH Web tunnel (`remoteWeb.describe` and `remoteWeb.call`). The Host exchanges its local DSH launch token for a DSH Web cookie inside the Host process, injects a loopback Origin, strips `Set-Cookie` and carries HTTP and WebSocket frames. The Server keeps one hidden `Remote Web` identity per `(account, Host)` with owner-only permissions and proxies the Host UI through its BFF.
+- Stream DSH uploads through the bridge. `http.open` accepts `stream: true`, followed by `http.write`, `http.end` and `http.head`; the Server forwards bodies larger than 1 MiB or of unknown length without buffering them and raises its Node request timeout to ten minutes. The two-instance smoke test uploads 2 MB attachments through the browser bridge with known and chunked lengths.
+- Preserve the configured device name during Remote settings updates and Host authorization instead of overwriting it with the OS hostname, treat a `null` `ws` send callback as success, and revoke an account's long-lived browser sessions when the account password changes.
+- Remove the Android client, its CI and release jobs, Android screenshots and Android-only documentation. Mobile use is now the browser PWA; the VS Code client remains.
+- Add gated `DSH_SERVER_REMOTE_WEB_DEBUG` and `DSH_REMOTE_WEB_DEBUG` diagnostics. They log event names, sizes and errors without payloads, links or credentials.
+- Update the READMEs and documentation for the long-lived Host link, Host deletion, the browser-workspace Remote state, the redesigned UI, 0.6.3 verification and reverse-proxy upload requirements.
+
+## 0.6.2 - 2026-12-30
 
 - Target DSH 0.3.0-rc.5 with the current plugin manager, session event pages and observation calls. Keep the Remote V3 capability separate from the on-disk session format.
+- Support DSH 0.4.0-rc.2. Workspace-file calls use the new absolute `location` targets (older peers' relative paths are translated), workspace environments, `workspace/checkResources`, `session/searchStream`, `session/resumeQueue` and `workspace/archiveAllSessions` are forwarded, and CodeX virtual Workspaces project the environment fields the 0.4 client requires.
 - Register Remote settings under the installed package name for both the bundle and the plugin row.
 - Keep the sign-in button available after a failed automatic authorization. Check the local credential before treating an empty device list as a signed-in account.
 - Resolve workspace roots through the native scope service and validate the final path after applying live working-directory changes.

@@ -22,6 +22,7 @@ import { ClientServerApi } from './server-api.js'
 import { ServerCredentialStore } from './server-credentials.js'
 import type { TypertGatewayLike } from './typert-gateway-contract.js'
 import { subprocessTerminalSpawner, type HostSubprocessLike } from './codex-workspace-bridge.js'
+import { DshWebRemote, isDshWebServerSurface, type DshWebServerSurface } from './remote-web-host.js'
 import { TypertGatewaySwitch } from './typert-gateway-switch.js'
 import { PLUGIN_VERSION } from './version.js'
 
@@ -298,14 +299,51 @@ async function activate(
   // Resolve lazily because file and session services can start after this plugin.
   const workspaceRoot = async (sessionId: string, signal: AbortSignal) => {
     const files = ctx.get('workspaceFiles', false) as {
-      scopeOf?(id: string, signal: AbortSignal): Promise<{ workspaceRoot: string } | undefined>
+      scopeOf?(id: string, signal: AbortSignal): Promise<{
+        workspaceRoot?: string
+        roots?: readonly {
+          host?: { kind?: string }
+          rootDir?: string
+        }[]
+      } | undefined>
     } | undefined
-    if (files?.scopeOf) return (await files.scopeOf(sessionId, signal))?.workspaceRoot
+    if (files?.scopeOf) {
+      const scope = await files.scopeOf(sessionId, signal)
+      if (scope === undefined) return undefined
+      // DSH 0.3 exposed one workspaceRoot. DSH 0.4 resolves the Session's
+      // authorized roots; the local root is the one the plugin can translate
+      // legacy relative file locators against. The Host itself authorizes
+      // execution-host roots for the new absolute location shape.
+      if (typeof scope.workspaceRoot === 'string') return scope.workspaceRoot
+      return scope.roots?.find(root => root.host?.kind === 'local'
+        && typeof root.rootDir === 'string')?.rootDir
+    }
     const sessions = ctx.get('sessions', false) as {
       get?(id: string): { header?: { cwd?: string } } | undefined
     } | undefined
     return sessions?.get?.(sessionId)?.header?.cwd
   }
+  const readDshWebServer = (): DshWebServerSurface | undefined => {
+    const service = ctx.get('webServer', false) as unknown
+    return isDshWebServerSurface(service) ? service : undefined
+  }
+  const readDshWebApp = (): { getAdvertisedUrl(): string } | undefined => {
+    const service = ctx.get('webApp', false) as { getAdvertisedUrl?: unknown } | undefined
+    return service !== undefined && typeof service.getAdvertisedUrl === 'function'
+      ? service as { getAdvertisedUrl(): string }
+      : undefined
+  }
+  const emitDshWebEntries = (webServer: unknown, baseUrl: string): Array<{ url: string }> => {
+    const entries: Array<{ label?: string; url: string; open?: boolean }> = []
+    const emit = ctx.emit.bind(ctx) as unknown as (target: unknown, event: string, ...args: unknown[]) => void
+    emit(webServer, 'webserver/entry-url', baseUrl, entries)
+    return entries
+  }
+  const remoteWebFactory = () => new DshWebRemote({
+    webServer: readDshWebServer,
+    webApp: readDshWebApp,
+    entryUrls: emitDshWebEntries,
+  })
   const runtime = new HostPluginRuntime(
     config,
     hostIdentities,
@@ -315,6 +353,7 @@ async function activate(
     () => ctx.get('fileViewerHost') as FileViewerHostServiceLike | undefined,
     subprocess === undefined ? undefined : subprocessTerminalSpawner(subprocess),
     workspaceRoot,
+    remoteWebFactory,
   )
 
   let clientRuntime: ClientModeRuntime | undefined

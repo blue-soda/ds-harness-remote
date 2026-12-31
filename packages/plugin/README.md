@@ -2,7 +2,7 @@
 
 Continue DeepSeek Harness sessions and experimental Codex workspaces from another device over an end-to-end encrypted connection.
 
-[GitHub](https://github.com/blue-soda/ds-harness-remote) · [Full guide](https://github.com/blue-soda/ds-harness-remote#readme) · [中文说明](https://github.com/blue-soda/ds-harness-remote/blob/main/README.zh.md) · [Releases](https://github.com/blue-soda/ds-harness-remote/releases) · [Android app](https://github.com/blue-soda/deepseek-harness-android-app/tree/master)
+[GitHub](https://github.com/blue-soda/ds-harness-remote) · [Full guide](https://github.com/blue-soda/ds-harness-remote#readme) · [中文说明](https://github.com/blue-soda/ds-harness-remote/blob/main/README.zh.md) · [Releases](https://github.com/blue-soda/ds-harness-remote/releases) · [Browser workspace](https://github.com/blue-soda/ds-harness-remote#browser-workspace-pwa)
 
 `ds-harness-remote` is the Remote Host and workspace plugin for DeepSeek Harness. Harness keeps running on your work computer with its existing workspaces, tools, and permission controls; Remote gives authorized devices another window into that environment.
 
@@ -23,7 +23,7 @@ Check the plugin manager for an existing Remote installation before adding this 
 Add the current package version to the `web` profile, then restart Harness:
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.3
 ```
 
 ### dsh-TUI Host
@@ -31,14 +31,14 @@ dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
 Remote can also run as a Host in a terminal-only [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile:
 
 ```sh
-dsh plugin --profile dsh-tui add -w @blue-soda/dsh-remote@0.6.2
+dsh plugin --profile dsh-tui add -w @blue-soda/dsh-remote@0.6.3
 ```
 
 After starting dsh-TUI, manage Remote with `/remote`, `/remote login`, `/remote status`, and `/remote logout`.
 
 ## Highlights
 
-- Continue active Harness sessions and review progress from another computer, the web, or Android.
+- Continue active Harness sessions and review progress from another computer, VS Code, or the installable account-level browser workspace (PWA).
 - Send text and image prompts, answer questions, and handle permission requests.
 - Open workspaces on another authorized computer without replacing the native Harness interface.
 - Use the official workspace file tree and bounded read-only previews on supported Harness versions.
@@ -54,7 +54,7 @@ After starting dsh-TUI, manage Remote with `/remote`, `/remote login`, `/remote 
 
 ## Compatibility
 
-Remote `0.6.2` targets DeepSeek Harness `dsh-v0.3.0-rc.5`. Both peers should use compatible Harness versions. The plugin keeps the V3 Remote capability for modern Typert hosts, including 0.3.0-rc.5, and retains adapters for older Typert and ApiProxy hosts. See the [compatibility guide](https://github.com/blue-soda/ds-harness-remote/blob/main/docs/compatibility.md) for details.
+Remote `0.6.3` targets DeepSeek Harness `0.4.0-rc.2` and keeps `dsh-v0.3.0-rc.5` support. Both peers should use compatible Harness versions. The plugin keeps the V3 Remote capability for modern Typert hosts, including 0.3.0-rc.5, and retains adapters for older Typert and ApiProxy hosts. See the [compatibility guide](https://github.com/blue-soda/ds-harness-remote/blob/main/docs/compatibility.md) for details.
 
 ## Codex history diagnostics
 
@@ -68,13 +68,16 @@ It then writes `codex-history-cache-stats.json` under `$DSH_HOME` (default `~/.d
 
 ## Self-hosted Server
 
-This repository includes a self-hosted, Relay-only Server in [`apps/server`](https://github.com/blue-soda/ds-harness-remote/tree/main/apps/server) that supports multiple accounts, with devices and tokens namespaced per account. `DSH_SERVER_ACCOUNT` and `DSH_SERVER_PASSWORD` configure a seed account; account creation is off by default and can be enabled with `DSH_SERVER_REGISTRATION_CODE`, or replaced by DeepSeek platform sign-in (`DSH_SERVER_DEEPSEEK_LOGIN=on`) or a QR provider (`DSH_SERVER_OAUTH_PROVIDER`). It provides account login, device credentials, encrypted Control/Noise forwarding, Relay, and a device-status page. It does not provide the complete site - Remote Web session UI or Admin - or WebRTC/TURN deployment.
+This repository includes a self-hosted, Relay-only Server in [`apps/server`](https://github.com/blue-soda/ds-harness-remote/tree/main/apps/server) that supports multiple accounts, with devices and tokens namespaced per account. `DSH_SERVER_ACCOUNT` and `DSH_SERVER_PASSWORD` configure a seed account; the Server has no human web login, and a Host authorizes with the DeepSeek account DSH is already using (`DSH_SERVER_DEEPSEEK_LOGIN=on`). It provides device credentials, encrypted Control/Noise forwarding, Relay, a device-status page, and the account-level browser workspace at `/app/remote/` with an installable PWA manifest.
+
+A Host that is already authorized to an account keeps a long-lived browser workspace link and QR code behind a compact Remote panel button. The Host generates a 256-bit key locally and registers only its SHA-256 digest with the Server. Opening the link creates a 30-day browser session; the browser then lists the account's Hosts and loads the selected Host's own DSH Web frontend through Relay. The DeepSeek token never enters the browser. Regenerating the link in the plugin rotates the key and revokes every browser session opened from the old link; deleting the Host in `/app/remote/` disconnects it and revokes its sessions. The trust boundary is documented in [Browser workspace](https://github.com/blue-soda/ds-harness-remote/blob/main/docs/browser-workspace.md). The Server does not include the upstream custom Remote Web site, Admin, or WebRTC/TURN deployment.
 
 ## Security boundary
 
 - Session traffic is encrypted on the Client and decrypted only by the selected Host using `Noise_IK_25519_ChaChaPoly_SHA256`.
 - Account membership and the Host's locally pinned device identity must both authorize a connection.
 - The Host creates outbound connections only; it does not listen on a public port.
+- Browser sessions are obtained from a Host-issued long-lived link whose key stays local; the Server stores only its SHA-256 digest. The DeepSeek token stays on the Host, and the Server is the trusted endpoint for the browser leg.
 - Remote does not expose general tool RPC, remote desktop, or file-mutation APIs.
 - Native workspace-file reads are path-confined before dispatch: absolute paths outside the workspace, `..`, symlinked ancestors/targets and oversized `readAll` requests are refused.
 - Interactive terminals are enabled by default and can be disabled in the Host-local Remote settings; they run as the Host user independently of Agent approvals.

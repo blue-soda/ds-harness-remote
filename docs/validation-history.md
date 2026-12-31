@@ -3,6 +3,97 @@
 按日期追加的验证记录（当时的构建、测试与实机结论）。**当前基线**摘要见 [development.md](development.md) 的
 Validation Baseline 小节；这里保留过程与当时的口径，便于回溯"某个结论是哪次验证得出的"。
 
+2026-12-31 0.6.3 发布前微调与 npm 打包（本轮）：
+
+- GitHub 胶囊：保留 36px 几何居中，给 Overpass 四个字重增加 `ascent-override:100%`、`descent-override:25%`、`line-gap-override:0%`（与 ICME 2027 一致）。生产 2x 截图实测文字墨迹中心从 61 调到 63（胶囊中心 64），箭头中心 64.5，`安装应用 / GitHub / 主题` 三个控件中心均为 32px。插件弹窗的复制 / 打开 / 重新生成按钮仍为 116×36。
+- 标题与产品图：Host 管理页标题与“需要 Host 链接”无访问页标题从 44px / 40px 降到 32px（移动端 28px）；`public/product-remote.webp` 按新标题重新生成（2160×980 原图缩到 1680×762），首页图片尺寸改为 1120×508。`apps/server/DESIGN.md`、`docs/development.md`、`CHANGELOG.md`、`.github/release-notes.md` 同步更新；`CHANGELOG.md` 的 0.6.3 标题改为 `0.6.3 - 2026-12-31`。
+- 构建与检查：`pnpm --filter './packages/**' -r build`、`pnpm -r check`、`NODE_ENV=production pnpm -r build`、`node scripts/verify-dsh-plugin.mjs`、`git diff --check` 均通过；Server 64 个测试通过。`pnpm -r test` 中 Protocol **234**、Server **64**、browser **1**、webrtc **62**、client-core **41**、vscode **13** 通过；Plugin **486 通过 / 3 跳过 / 2 失败**。失败的是 `werift-rtc.test.ts` 两个 WebRTC DataChannel 协商用例（8s 超时）：本机物理网卡地址为 CGNAT `100.64.198.190`，按设计被排除，只剩 `192.168.196.1`、`198.18.0.1` 两个虚拟网卡候选。该测试在正常私网下此前通过，本次没有改动 WebRTC 代码；这属于发布 CI 的环境边界。
+- npm 发布准备：`packages/plugin` 版本 0.6.3；重新打包 `artifacts/release/blue-soda-dsh-remote-0.6.3.tgz`（SHA256 仍为 `ddcfb9457ae20f2ce7c8fff423ce58e02b9496dc296b5a2c98ccc0ec496165d8`，约 996K）。包内版本 0.6.3、README 与工作树一致，仍包含 116×36 按钮 CSS。npm registry 在本环境不可达（`npm whoami` / `npm view` 报 `ECONNRESET`），因此无法在本机核对登录状态或 0.6.3 是否已存在；发布前需在可访问 registry 的终端确认。npm 包只包含 Host 插件，Server 浏览器页面不随 npm 发布，已单独部署。
+- 生产部署与验证：Server 重新构建、64 个测试通过并重启，Host 在线；生产 Playwright 通过首页 / Host 管理页的 Overpass、配色、32px 标题、1680×762 产品图、亮暗主题、移动端、PWA manifest 配色、`/app/login` 302、旧认证端点 404、无会话访问卡片、Host 管理页与删除确认（仅打开后取消）。独立 Host 工作区验证通过长期链接进入并显示“已连接当前 Host”。截图：`/home/sakakibara/Workspace/tmp/prod-ui/header-install-actions-fixed.png`、`production-icme-home-light.png`、`production-icme-home-dark.png`、`production-icme-home-mobile.png`、`production-icme-remote-light.png` 等。
+- 本轮未 commit / push。发布前需提交全部改动，包括 `packages/plugin/dist/index.js` 与 `packages/plugin/dist/client.github.js`；否则 Release 工作流的 `git diff --exit-code` 预构建校验会失败。推荐推送 tag 让 CI 完成 npm、GitHub Packages、浏览器扩展与 GitHub Release；仅手动发布 npm 时使用 `npm publish artifacts/release/blue-soda-dsh-remote-0.6.3.tgz --access public`。
+
+2026-12-31 ICME 2027 风格调整（本轮）：
+
+- 视觉参考：[ICME 2027](https://2027.ieeeicme.org/) 的字体、配色与版式节奏，未复制其标志、照片、插画或文字内容。主体改为内嵌 Overpass（400 / 500 / 600 / 700，SIL OFL 1.1）、海军蓝 `#182a54`、青蓝 `#0d7f96` / `#1593ab`、冷灰蓝 `#f7f9fc` 画布；首屏为浅蓝渐变与半透明白色卡片；原来的纯黑产品区替换为内嵌 32px 圆角海军蓝面板；特性区加入三个带线性图标的白色卡片；页脚改为深海军蓝。亮/暗主题、移动端与 `prefers-reduced-motion` 保留，中文回退系统 CJK 字体。
+- 字体与安全：`Overpass-*.woff2` 放在 `apps/server/web/src/fonts/` 并由构建输出到 `/assets/`，授权文件在 `apps/server/web/public/fonts/overpass-OFL.txt` 并可由 `/fonts/overpass-OFL.txt` 访问。CSP 新增 `font-src 'self'`；Server 的静态白名单与 PWA manifest 配色同步更新。未引入新的运行时依赖。
+- 构建与测试：`pnpm -r test` 与 `pnpm -r check` **exit 0**；Protocol **234 通过 / 7 文件**、Server **64 通过 / 6 文件**、Plugin **488 通过 / 3 跳过 / 49 文件**；Server 构建通过并输出四个 Overpass 字重。`git diff --check` 通过。
+- 产品图与页面元数据：`public/product-remote.webp` 由新的 Host 管理页布局重新生成（1680×762，约 30 KB）；首页图片尺寸同步为 1120×508。PWA manifest、`theme-color`、诊断页与离线页配色更新；`theme.tsx` 在切换主题时同步更新 `theme-color`。
+- 本地视觉检查（Playwright + 本地 Server）：Overpass 400 / 600 / 700 加载、CSP 字体授权、亮色画布、暗色画布、海军蓝主按钮与 999px 圆角、内嵌渐变海军蓝产品面板、深海军蓝页脚、1680×762 产品图、Host 管理页与删除确认、无会话访问卡片、320px / 390px 无横向溢出均已验证。截图位于 `/home/sakakibara/Workspace/tmp/icme-ui/`。
+- 本地双实例 smoke（DSH **0.4.0-rc.2**、打包后的 0.6.3 插件、全新测试目录）：Host / Client 登录与状态流、双向 Relay 工作区 / 会话 / 事件 / 文件 / 搜索 / 归档、紧凑弹窗入口与复制 / 打开 / 重新生成按钮 **116×36** 断言、浏览器链接登录、Host 管理页、Service Worker、PWA manifest、2 MB 上传、被代理 DSH WebSocket 均通过；最后加载 Host 自己的 DSH Web UI 时，DSH 客户端模块 `@deepseek-ai/dsh-typert-registry` 加载失败（“Failed to load plugins”），本轮三次本地复跑均在同一阶段出现。该失败发生在 DSH 自身客户端模块加载，不是本次 CSS/CSP 或 Server 代理改动；上一轮也偶发过同一错误并曾复跑通过。生产环境上的同一 Host 工作区已单独验证成功。
+- 生产部署与验证：同步到 `sakakibara-ink`，远端 Node **22.23.3** 上 Server 构建与 **64** 个测试通过，重启后 `/health` 正常，Host 0.6.3 在线；响应头包含 `font-src 'self'`。生产 Playwright 验证了首页与 Host 管理页的 Overpass 500 加载、海军蓝/青蓝配色、亮暗主题、产品图、PWA manifest 颜色、`/app/login` 302、旧认证端点 404、无会话访问卡片、Host 管理页与删除确认（仅打开后取消）。独立工作区验证通过长期 Host 链接正常点击并加载 Host DSH Web UI，Remote 显示“已连接当前 Host”且不再显示其他 Host 入口；Host 的状态流 `/ds-harness-remote/status.events` 返回 404 后插件按设计回退到轮询，属于预期。截图位于 `/home/sakakibara/Workspace/tmp/prod-ui/`（`production-icme-*.png`）。
+- 生产未执行删除 Host 或重新生成链接。本轮只更新 Server 的浏览器页面、字体与文档；Host 插件与 0.6.3 tarball 未改动（SHA256 仍为 `ddcfb9457ae20f2ce7c8fff423ce58e02b9496dc296b5a2c98ccc0ec496165d8`），因此不需要再次安装 Host 插件或操作 Host 链接。上一轮的 Apple 风格条目保留为历史，当前基线以本轮 ICME 2027 风格为准。
+
+2026-12-31 Apple 风格重绘与插件弹窗按钮统一（本轮）：
+
+- 版本与构建：版本仍为 `0.6.3`，`pnpm -r test`、`pnpm -r check`、Server 构建与插件打包均通过。最终插件 tarball 为 `artifacts/release/blue-soda-dsh-remote-0.6.3.tgz`（约 996K），SHA256 为 `ddcfb9457ae20f2ce7c8fff423ce58e02b9496dc296b5a2c98ccc0ec496165d8`。
+- 测试：Protocol **234 通过 / 7 文件**、Server **64 通过 / 6 文件**、Plugin **488 通过 / 3 跳过 / 49 文件**。`scripts/dsh-local-smoke.mjs` 新增断言：浏览器工作区弹窗中“复制链接 / 在浏览器中打开 / 重新生成”的渲染边界必须全部为 **116×36**。使用 DSH **0.4.0-rc.2** 与全新测试目录重跑本地双实例 smoke **exit 0**，覆盖紧凑入口、长期链接、PWA、Service Worker、2 MB 上传、被代理的 DSH WebSocket、Host 状态和删除 Host 后的会话吊销。
+- 插件弹窗：`packages/plugin/src/client.ts` 将复制、打开、重新生成、刷新与确认按钮统一为 `116×36px`、`box-sizing:border-box`、12px 字号、500 字重、8px 圆角与不换行；尺寸不再随文字长度变化。插件已安装到当前 Desktop profile 并通过 HMR 重新加载。
+- Apple 风格 UI：`/` 与 `/app/remote/` 使用 `#f5f5f7` 画布、`#ffffff` 卡片、`#1d1d1f` 正文、`#86868b` 辅助文字与唯一强调色 `#0071e3`；SF Pro / 系统字体栈；80px 与 56px 紧字距标题；48px 磨砂顶栏；24px 卡片、32px 内边距与 999px 胶囊按钮；500ms `cubic-bezier(0.25,0.1,0.25,1)`；不使用渐变或装饰插画。保留亮/暗主题、移动端与 `prefers-reduced-motion`，并移除原作者署名。
+- 首页产品区：新增 `apps/server/web/public/product-remote.webp`（1680×814，约 22 KB），由真实布局的假 Host 界面截图生成；首页在黑底产品区展示该图，Server 静态资源白名单与 `/app/remote/` 管理页、删除确认、无访问页同步改为 Apple 风格。
+- 本地视觉检查：Playwright 检查 `/` 与 `/app/remote/` 的亮/暗主题、移动端、产品图加载、删除确认、无会话“需要 Host 链接”页与 `/app/login` 重定向。截图位于 `/home/sakakibara/Workspace/tmp/apple-ui/`。
+- 生产部署与验证：同步到 `sakakibara-ink`，远端 Node **22.23.3** 上 Server 构建与 **64** 个测试通过，重启服务后 `/health` 正常，`/product-remote.webp` 返回 `200 image/webp`。生产 Playwright 检查了亮色画布 `rgb(245,245,247)`、深色画布 `rgb(0,0,0)`、主按钮 `rgb(0,113,227)` 与 `999px` 圆角、SF Pro 字体栈、无渐变、桌面与移动端无横向溢出、产品图加载、`/app/login` 302、`/api/v1/auth/providers` 与旧票据端点 404、无会话访问提示、长期 Host 链接、Host 管理页、删除确认（仅打开后取消）以及 Host 工作区只显示当前已连接 Host。截图位于 `/home/sakakibara/Workspace/tmp/prod-ui/production-home-light.png`、`production-home-dark.png`、`production-home-mobile.png`、`production-remote-light.png`、`production-remote-dark.png`、`production-remote-delete.png`、`production-remote-mobile.png` 与 `production-host-workspace.png`。
+- 生产未执行删除 Host 或重新生成链接，避免影响正在使用的 Host；这两条路径由 Server 用例与本地 smoke 覆盖。上一轮条目中的暖纸/衬线视觉已被本轮 Apple 风格取代，其链接、网页登录移除和 Host 管理功能结论保持有效。
+
+2026-12-31 浏览器工作区持久链接、网页登录移除与界面重绘（本轮）：
+
+- 版本与构建：根/插件版本仍为 `0.6.3`，五处版本一致；`pnpm --filter './packages/**' -r build`、`pnpm --dir packages/plugin build`、`pnpm --filter @dsh-remote/server build` 与插件打包通过。生产插件 tarball SHA256 为 `3dd20e33aa72032697f336fdc705fc978420ada2ed337a21572a1fe4236d925e`。
+- 测试：`pnpm -r test` 与 `pnpm -r check` **exit 0**；Protocol **234 通过 / 7 文件**、Server **64 通过 / 6 文件**、Plugin **488 通过 / 3 跳过 / 49 文件**。新增覆盖：Host 链接摘要注册与重复摘要冲突、链接兑换、密钥轮换与会话吊销、Host 删除并断开实时连接、旧的无来源浏览器会话在重载时失效、`/app/login` 重定向、本地浏览器密钥权限与轮换。
+- 网页登录移除：删除 `deepseek-web.ts` 及 22 个专用用例、`/app/login` 登录页、`/api/v1/auth/providers`、DeepSeek 网页登录与回调状态、`deepseekDeviceId`、`LoginPanel` 及 `/app/remote/` 退出按钮。生产入口只挂载 Host 的 DeepSeek 授权；账号密码、注册码和 OAuth 端点仅作为测试/互操作替身保留。
+- 持久链接：Host 在本地生成 256 位密钥（`browser-access.key`，`0600`），只向 Server 注册 SHA-256 摘要；链接形如 `/app/remote/#key=...`，可长期重复使用，打开时刷新 30 天 HttpOnly 会话。Host 重新生成会轮换密钥并吊销旧来源会话；删除 Host 会移除设备行、立即断开连接并吊销来源会话。Server 拒绝把同一摘要注册给两台 Host，并在启动时丢弃没有 Host 来源的旧网页会话。
+- Host 插件：浏览器工作区入口改为 Remote 面板页头的紧凑按钮；点击后打开包含链接、二维码、复制/打开与重新生成的对话框。浏览器工作区通过被代理 DSH HTML 中的 Host 身份 meta 显示“已连接 <Host> Host”，隐藏 Host 列表、选择提示与链接按钮；`remoteWeb.link` 不再返回过期时间。
+- UI：重绘 `/` 与 `/app/remote/`，暖纸/深墨主题、衬线展示标题、圆角卡片、轻动效与磨砂表面；支持系统偏好、手动切换与移动端。移除原作者署名。删除 `upstream.css`、`selfhost.css`、`LoginPanel.tsx`。
+- 本地双实例（DSH **0.4.0-rc.2**、全新测试 home、打包后的 0.6.3 插件、强制 Relay）**exit 0**：紧凑入口、长期链接复用与轮换、旧密钥 401、账号 Host 管理页、Service Worker、PWA manifest、2 MB 上传、被代理 DSH WebSocket、Host DSH UI、Remote 仅显示当前 Host，以及删除 Host 后会话被吊销。测试使用的 Shell 通过 `NODE_PATH` 复用可用的 Node 原生模块；未修改仓库测试逻辑。
+- 本地视觉检查（Playwright + 本地 Server）：`/`、`/app/remote/` 的亮/暗主题与移动端，删除确认对话框，无会话的“需要 Host 链接”页，以及 `/app/login` 重定向。截图：`/home/sakakibara/Workspace/tmp/redesign/server-ui/`。
+- 生产部署：同步到 `sakakibara-ink`，远端 Node **22.23.3** 上 Server 构建与 **64** 个测试通过，重启服务后 `/health` 正常；`/app/login` 返回 302 到 `/app/remote/`，`/api/v1/auth/providers` 与旧 `/api/v1/auth/browser-ticket` 均为 404，无会话的 `/app/remote/` 显示“需要 Host 链接”，公开首页无登录入口或原作者署名。Desktop profile 的插件文件已替换为最终 tarball，并通过 HMR 重新加载（Server 日志显示 Host 短暂离线后重新上线）。
+- 生产链接验证：Host `magicbook`（0.6.3、DSH 0.4.0-rc.2）在线；使用 Host 现有设备凭据注册其本地浏览器密钥后，Chromium 通过长期链接进入 `/app/remote/` Host 管理页，打开 `magicbook` 的 DSH 工作区，Remote 侧栏与面板显示“已连接 magicbook Host”，且不再显示其他 Host 列表或“选择在线主机”提示。截图：`/home/sakakibara/Workspace/tmp/prod-ui/production-remote.png`、`production-host-workspace.png`、`production-home.png`、`production-access-required.png`。
+- 生产未执行删除 Host 或重新生成链接，避免影响正在使用的 Host；这两条路径由 Server 用例和本地双实例 smoke 覆盖。未重新执行真实的 Host DeepSeek 重新授权；未验证直连、DSH 0.4.0 正式版、TUI、真实模型或 Codex App Server。临时生产链接文件在验证后删除。
+
+2026-12-31 网页端 DeepSeek 账号辅助登录（已在本轮移除；以下为历史记录）：
+
+> 该功能随后在同一 0.6.3 周期内移除；当前实现与入口见上方最新条目。
+
+
+
+- 平台约束实测：`POST https://platform.deepseek.com/auth-api/v0/dsh/auth_init` 对公网 `redirect_uri` 返回 `50005 PAYLOAD_SCHEMA_MISMATCH`；对 `http://localhost:<端口>/oauth/callback` 与 `http://127.0.0.1:<端口>/oauth/callback` 返回 `code: 0` 与 `authorize_url`。官方授权页为 DeepSeek 开放平台，页面提示“当前客户端将获得调用 DeepSeek 模型的账号授权”。
+- Server 实现：新增公开的 `GET /api/v1/auth/providers`，以及 `POST /api/v1/auth/deepseek/web/start`、`POST /api/v1/auth/deepseek/web/complete`。固定回环回调为 `http://localhost:15081/oauth/callback`；登录尝试 10 分钟、一次性、仅存内存，绑定 HttpOnly `dsh_ds_login` Cookie；校验 state/PKCE 后才换取 code；调用 `/auth-api/v0/users/current` 验证身份后立即丢弃 grant；绑定或创建 `deepseek:<id>` 账号，签发 30 天 HttpOnly 会话，JSON 不含会话 token。`/app/login` 根据 providers 隐藏未启用的方式（生产密码登录关闭，因此只显示 DeepSeek 登录），并在完成官方登录后提示粘贴一次 localhost 回调地址。状态文件新增稳定的 `deepseekDeviceId` UUID，仅用于平台 code exchange。
+- 测试：`pnpm -r test` 与 `pnpm -r check` **exit 0**；Protocol **234**、Server **81 通过 / 7 文件**（新增 deepseek-web 22 个用例，覆盖 PKCE、state、过期、重放、错误回调和来源校验）、Plugin **487 通过 / 3 跳过**。Server 与 web 类型检查、生产 Server 构建通过。
+- 浏览器端到端（模拟平台 + Playwright，本地完整 Server）：从 `/app/login` 点击“使用 DeepSeek 账号登录”，打开官方授权页并重定向到 `http://localhost:15081/oauth/callback?...`；捕获失败的 localhost 回调地址后粘贴回原页面，成功完成身份换取、创建 `deepseek:mock-user`、签发 30 天 `dsh_session`、进入 `/app/remote/` 并可通过 `/api/v1/auth/me` 查询；确认 grant 与 state 未写入 `state.json`。截图：`/home/sakakibara/Workspace/tmp/web-ds-login/login-deepseek.png`、`login-deepseek-panel.png`。
+- 生产部署：同步到 `sakakibara-ink`，远端 Node **22.23.3** 上构建 Server 并运行 Server 测试 **81 通过 / 7 文件**，重启服务；`GET https://sakakibara.ink:8443/api/v1/auth/providers` 返回 `{ passwordLogin: false, deepseekWebLogin: true, deepseekRedirectUri: "http://localhost:15081/oauth/callback" }`。Chromium 打开 `/app/login`，确认不显示密码表单、显示 DeepSeek 登录按钮和 Host 票据提示；点击后打开 `platform.deepseek.com` 的“DeepSeek 开放平台”授权页，并在原页面显示回调粘贴面板。截图：`/home/sakakibara/Workspace/tmp/web-ds-login/production-login.png`、`production-login-panel.png`。
+- 未自动验证：生产环境上真实 DeepSeek 账号的完整登录（需要用户在官方页输入凭据并复制一次回调地址）；未实现完全自动的公网网页登录（平台目前只接受回环 redirect_uri）。测试启动后留下的平台登录尝试会自然过期。
+
+2026-12-31 0.6.3 浏览器工作区/PWA、Android 移除与流式上传（本轮）：
+
+- 版本：根与 `packages/plugin` 的 `package.json`、两份 `dsh-plugin.json`、`packages/plugin/src/version.ts` 均为 `0.6.3`；Android 客户端、Android CI/发布任务与 Android 截图已删除。
+- 构建与检查：`pnpm --filter './packages/**' -r build`、`pnpm --filter @dsh-remote/server build`、`pnpm --dir packages/plugin build` 通过；`pnpm -r test` **exit 0**。Protocol **234 通过 / 7 文件**、Server **58 通过 / 6 文件**、Plugin **487 通过 / 3 跳过 / 49 文件**。
+- 端到端（`scripts/dsh-local-smoke.mjs`，DSH 0.4.0-rc.2、打包后的 0.6.3 tgz、全新测试 home，强制 Relay）**exit 0**：两端登录与在线；双向工作区/会话/事件/原生文件/环境/搜索/归档；插件 Remote 面板显示浏览器链接与二维码；Chromium 用票据登录、显示账号 Host 选择页、Service Worker 与 PWA manifest；经 Server BFF 代理的 DSH WebSocket 流；**2 MB 附件上传**（已知 `Content-Length` 与分块 `ReadableStream` 两种方式）；选择 Host 后加载其自己的 DSH Web 界面。
+- 流式上传：`loopback` 新增 `http.open stream`、`http.write`/`http.end`/`http.head`；Host 侧单元测试覆盖 2 MB 请求体逐帧转发与响应头等待。Server 只读 `Content-Length > 1 MiB` 或长度未知的请求时走流式路径，小请求保持单次调用。Server `requestTimeout` 10 分钟。
+- 安全修正：账号密码变更清理该账号的 `webSessions` 与进程内 Web 会话（Server 单测覆盖其他账号不受影响）；WebSocket `send` 回调改为 `error == null` 才判成功；修正设置保存/Host 授权覆盖配置设备名的问题。
+- 文档：新增 [browser-workspace.md](browser-workspace.md)；更新 README、Server README、protocol/server/plugin-integration/compatibility/release/dsh-tui、设计文档、TODO、CHANGELOG 与发布说明；当时说明公开 PWA 不直接发起 DSH 的 loopback-only DeepSeek OAuth，而由已授权 Host 签发一次性票据；随后已增加网页 DeepSeek 辅助登录（见上一条）。
+- 未覆盖：DSH 0.3.0-rc.5 本轮未重跑；直连（LAN/P2P/TURN）、DSH 0.4.0 正式版、dsh-TUI、真实模型供应商、Codex App Server 实际会话；未在实体手机浏览器上实际点击“安装应用”。Android 已移除，不再验收。
+
+生产部署与实测（2026-12-31，`sakakibara-ink`，`https://sakakibara.ink:8443`）：
+
+- 代码经 rsync 同步到 `/root/Workspace/ds-harness-remote`，保留 `apps/server/.env`、数据文件 `/var/lib/ds-harness-remote/state.json` 与备份；远端安装依赖、构建 packages 与 Server，并在 **Node 22.23.3** 上运行 Server 测试 **58 通过 / 6 文件**。
+- 服务 `ds-harness-remote.service` 重启后正常监听；公网 `/health`、`/app/remote/`、manifest、`sw.js`、注册脚本与图标均返回 200。当时的生产 `/app/login` 只提供账号密码表单，并在启用说明中指引使用 Host 签发的浏览器工作区链接；密码登录已关闭时提交会得到明确提示（Chromium 验证；随后已增加网页 DeepSeek 辅助登录，见上一条）。
+- Nginx 的 `/etc/nginx/snippets/dsh-remote-proxy.conf` 增加 `client_max_body_size 256m;` 与 `proxy_request_buffering off;`，保留 WebSocket Upgrade 与 3600 秒读写超时；`nginx -t` 通过并 reload。
+- 本机 Desktop profile 通过 DSH 插件管理器热升级到 0.6.3，Host（`magicbook`）重新连接生产 Server 并在线。用该 Host 的设备授权向生产 Server 申请浏览器票据后，Chromium 验证了 PWA 登录、`#ticket` 清除、Service Worker、manifest、Host 选择页，以及 `/app/remote/<hostId>/` 加载该 Host 的真实 DSH Web 界面（标题 `DeepSeek Harness`，URL 正确）。测试结束后调用 `/api/v1/auth/logout` 撤销了测试浏览器会话。
+- 部署前备份位于 `/root/backups/dsh-remote-20261231-034023`（仓库源码、Server 环境文件、状态文件与 Nginx 配置）。
+
+2026-12-31 DSH 0.4.0-rc.2 适配与双实例验证：
+
+- 构建与静态检查：`pnpm --filter './packages/**' -r build`、`pnpm -r check`、
+  `node scripts/verify-dsh-plugin.mjs`、`node packages/plugin/scripts/verify-version-sync.mjs` 通过。
+- 测试：`pnpm -r test` **exit 0**；Plugin **484 通过 / 3 跳过 / 49 文件**。新增的 0.4.0
+  用例覆盖绝对 `location` 与旧相对路径转换、`readBytes` 的绝对 `baseFile`、文件变更流、
+  `session/searchStream`、`workspace/updateEnvironment`、`workspace/checkResources`、
+  `workspace/archiveAllSessions`、`session/resumeQueue`，以及 CodeX 虚拟工作区文件与环境投影。
+- 双实例测试（`scripts/dsh-local-smoke.mjs`）：使用已安装的 DSH **0.4.0-rc.2** CLI 和全新
+  DSH home（强制 Relay 与 `--auto` 各一轮），两轮实际传输均为 Relay。两端加载插件，Chromium
+  中显示 Remote 登录入口和插件设置，状态流鉴权正常；双向打开工作区、创建会话、读取会话事件与
+  原生工作区文件，检查并替换工作区环境，打开 `session/searchStream`，归档全部会话，再切回本地。
+- 未覆盖：直连（LAN/P2P/TURN）、DSH 0.4.0 正式版、dsh-TUI、Android 实机、真实模型供应商、
+  Codex App Server 实际会话、DSH 桌面版 0.4.0。测试未调用模型。
+
 2026-10-14 Codex 可用性与"用户想要什么"的权威（本轮）：
 
 - 构建与静态检查：`pnpm --filter './packages/**' -r build`、`pnpm -r check`、

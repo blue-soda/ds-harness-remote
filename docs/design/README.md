@@ -4,8 +4,9 @@
 更新时间：2026-08-31
 上游需求：[vibe-coding.md](../../vibe-coding.md)
 
-本目录定义当前仓库内以 rc.2 ApiProxy / v0.1.2 alpha.1–rc.1 / v0.1.5 rc.1 与 v0.1.6 alpha.1 Session V3 Typert Remote Gateway 为 Harness 业务面、以可选 File Viewer bridge 为只读预览面的双角色 Desktop Plugin、Android/VS Code Client 和共享基础包的产品与功能。
-Android 与 VS Code 已接入同一双 carrier Client Core，但仍需真实设备和 Extension Host E2E 验证。
+本目录保留当前仓库内以 rc.2 ApiProxy / v0.1.2 alpha.1–rc.1 / v0.1.5 rc.1 与 v0.1.6 alpha.1 Session V3 Typert Remote Gateway 为 Harness 业务面、以可选 File Viewer bridge 为只读预览面的双角色 Desktop Plugin、VS Code Client 和共享基础包的产品与功能设计。
+
+> 0.6.3 起 Android 客户端已从本仓库移除；移动端入口是账号级浏览器工作区（PWA）。浏览器工作区复用 Host 自己的 DSH Web 前端，不经过 Client Core 的业务 carrier。下文出现的 Android 条目仅作历史记录；VS Code Client 仍使用同一双 carrier Client Core，扩展宿主 E2E 验证独立进行。
 
 Server 的设计约束以 [../server.md](../server.md) 为准，Host/Server/Client 的线协议以 [../protocol.md](../protocol.md) 为准，Host 的账号登录与授权注册流程见 [../plugin-integration.md](../plugin-integration.md)。这些文档必须保留；完整 Server 由独立项目实现，本仓库 `apps/server` 另提供[自部署版本](../../apps/server/README.zh.md)。
 
@@ -14,6 +15,7 @@ Server 的设计约束以 [../server.md](../server.md) 为准，Host/Server/Clie
 | 项目 | 交付物 | 产品设计 | 功能设计 |
 | --- | --- | --- | --- |
 | Harness Remote Plugin | `packages/plugin` | [plugin/product-design.md](plugin/product-design.md) | [plugin/functional-design.md](plugin/functional-design.md) |
+| 账号级浏览器工作区 | `apps/server`、`docs/browser-workspace.md` | [../browser-workspace.md](../browser-workspace.md) | [../browser-workspace.md](../browser-workspace.md) |
 | Codex Remote 展示领域 | `packages/plugin/src/codex`、`packages/client-core` | 不迁移数据，只投影展示 | [codex-session-history-projection-prompt.md](codex-session-history-projection-prompt.md) |
 
 跨项目协议、身份、加密、连接降级和错误语义统一定义在 [shared-foundation.md](shared-foundation.md)。`protocol`、`crypto`、`client-core`、`webrtc` 属于当前仓库的共享基础包。

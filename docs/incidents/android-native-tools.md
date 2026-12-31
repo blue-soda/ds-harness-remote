@@ -1,5 +1,7 @@
 # 记录：Android 原生 Files/Terminal 接入（2026-09-21 起）
 
+> 历史记录：Android 客户端已在 0.6.3 从本仓库移除。下文保留当时的实现与验收过程，不再代表当前仓库或当前产品入口。
+
 Android Harness 会话接入 Files/Terminal 与只读预览的过程、契约与验收边界。
 **当前仍然生效的约束**摘要见 `docs/decisions.md` 同名条目。
 

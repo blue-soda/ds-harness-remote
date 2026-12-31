@@ -1,4 +1,5 @@
 import { LoopbackHost } from './loopback-host.js'
+import type { DshWebRemote } from './remote-web-host.js'
 import { TerminalPolicy } from './terminal-policy.js'
 import { randomUUID } from 'node:crypto'
 import type { ApiProxy } from '@deepseek-ai/dsh-host-apiproxy/api'
@@ -103,6 +104,8 @@ export class HostPluginRuntime {
     /** PTY-backed terminal provider from the Host `subprocess` service, when present. */
     private readonly terminalSpawner?: RemoteTerminalSpawner,
     private readonly workspaceRoot?: WorkspaceRootResolver,
+    /** Creates the per-connection tunnel to this Host's DSH Web UI. */
+    private readonly remoteWebFactory?: () => DshWebRemote,
   ) {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
@@ -158,6 +161,7 @@ export class HostPluginRuntime {
         acp,
         // Handles and their lifetime belong to this connection; only policy is shared.
         this.createLoopbackHost(),
+        this.remoteWebFactory?.(),
       )
     }, this.logger)
     if (config.serverUrl !== undefined) {
@@ -241,6 +245,19 @@ export class HostPluginRuntime {
 
   async hasStoredAuthorization(): Promise<boolean> {
     return this.serverApi?.hasStoredAuthorization() ?? false
+  }
+
+  /** Return the Host-local browser workspace key after registering its digest. */
+  async browserAccessKey(options: { rotate?: boolean } = {}): Promise<string> {
+    if (this.serverApi === undefined) {
+      throw new RpcError('METHOD_NOT_ALLOWED', 'This Host is not configured for a Remote Server.')
+    }
+    return this.serverApi.browserAccessKey(options)
+  }
+
+  /** Revoke every browser session opened from this Host. */
+  async revokeBrowserAccess(): Promise<void> {
+    await this.serverApi?.revokeBrowserAccess()
   }
 
   private listConnectedClients(): HostConnectedClient[] {

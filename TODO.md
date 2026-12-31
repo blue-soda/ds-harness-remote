@@ -2,8 +2,12 @@
 
 本清单按 2026-09-29 的兼容方向维护：Harness v0.1.1 rc.2 使用官方 ApiProxy，
 v0.1.2 alpha.1–rc.1 使用既有 Typert Remote Gateway，v0.1.5 rc.1 / v0.1.6 alpha.1 / v0.2.0 rc.1 作为 Session V3
-兼容目标。Android 与 VS Code Client 通过 capability 探测兼容这些 Host carrier；完整 Server、Remote Web 和 Admin 在独立
-Server 仓库实现；本仓库 `apps/server` 另提供最小多账号 Relay Server。
+兼容目标。VS Code Client 通过 capability 探测兼容这些 Host carrier；完整 Server、Remote Web 和 Admin 在独立
+Server 仓库实现；本仓库 `apps/server` 提供多账号 Relay Server 和账号级浏览器工作区。
+
+> **0.6.3 起 Android 客户端已从本仓库移除。** 移动端入口改为账号级浏览器工作区（PWA）。
+> 下文所有 Android 相关条目均为历史记录，不再计划、构建或验收；浏览器工作区见
+> [docs/browser-workspace.md](docs/browser-workspace.md)。
 
 Desktop 已使用独立 Remote 工作区入口：本地选择账号下的 Host 与远端 Workspace，或通过
 只读目录浏览添加 Workspace，随后复用原生 Harness UI。当前实现已跑通真实设备、Web→Host
@@ -181,9 +185,11 @@ capability 探测，以及 Host → Workspace → Session 层级导航、Prompt�
 - [x] 点击在线 Host 后直接打开同源 `/app/remote/{hostId}`，复用浏览器已有 Web 登录状态
 - [x] 加载 unpacked 扩展，联调 Web 授权、presence 刷新和目标 Host 跳转
 
-## Android Client（主链路已完成）
+## Android Client（历史记录，0.6.3 已移除）
 
-`apps/android` 已迁移到当前 rc.2 ApiProxy / v0.1.2 Typert Remote 双数据面，并接入可选 CodeX Remote：账号登录注册、成员设备列表与 identity key
+> `apps/android` 已在 0.6.3 删除；以下内容只保留历史，不再计划或验收。
+
+`apps/android` 曾迁移到 rc.2 ApiProxy / v0.1.2 Typert Remote 双数据面，并接入可选 CodeX Remote：账号登录注册、成员设备列表与 identity key
 固定、Adaptive transport + Noise secure channel、`harness.api.*` 或 `harness.remote.*`
 tunnel 与 mux/Gateway frame 聊天。功能已对标 Web 端 Remote 控制台：新建/继续/归档会话、历史分页、
 模型目录与切换、相册图片 Prompt（Host limits 预检 + transfer 分块）、Workspace 管理（创建+只读目录浏览/重命名/删除/排序）、连接详情面板与

@@ -39,6 +39,8 @@ function systemColorTheme(): ColorTheme {
 function applyColorTheme(colorTheme: ColorTheme) {
   document.documentElement.dataset.theme = colorTheme;
   document.documentElement.style.colorScheme = colorTheme;
+  document.querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", colorTheme === "dark" ? "#0a1526" : "#f7f9fc");
 }
 
 function initialColorTheme(): ColorTheme {

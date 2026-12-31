@@ -50,6 +50,140 @@ describe('HarnessRemoteBridge', () => {
     }, expect.any(AbortSignal))
   })
 
+  it('translates a legacy relative workspace locator to a 0.4 absolute location', async () => {
+    const root = await workspaceFixture('notes.txt')
+    const resolved = await realpath(root)
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { text: 'fixture' } }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-rc.2',
+      undefined, undefined, () => root)
+
+    await expect(bridge.call({
+      endpoint: 'workspaceFiles/read',
+      payload: { args: { workspaceFileScopeId: 'session', path: 'notes.txt', range: { offset: 1, limit: 5 } } },
+    })).resolves.toMatchObject({ ok: true })
+    expect(dispatch).toHaveBeenCalledWith('workspaceFiles/read', {
+      args: {
+        workspaceFileScopeId: 'session',
+        location: { path: join(resolved, 'notes.txt') },
+        range: { offset: 1, limit: 5 },
+      },
+    }, expect.any(AbortSignal))
+  })
+
+  it('passes a modern 0.4 location through and adds the root to a legacy search', async () => {
+    const root = await workspaceFixture('notes.txt')
+    const resolved = await realpath(root)
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { matches: [] } }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-rc.2',
+      undefined, undefined, () => root)
+
+    await bridge.call({
+      endpoint: 'workspaceFiles/stat',
+      payload: { args: { workspaceFileScopeId: 'session', location: { path: join(resolved, 'notes.txt') } } },
+    })
+    expect(dispatch).toHaveBeenLastCalledWith('workspaceFiles/stat', {
+      args: { workspaceFileScopeId: 'session', location: { path: join(resolved, 'notes.txt') } },
+    }, expect.any(AbortSignal))
+
+    const request = { query: 'note', excludedPaths: [], includeHidden: false, respectGitignore: true }
+    await bridge.call({
+      endpoint: 'workspaceFiles/search',
+      payload: { args: { workspaceFileScopeId: 'session', request } },
+    })
+    expect(dispatch).toHaveBeenLastCalledWith('workspaceFiles/search', {
+      args: {
+        workspaceFileScopeId: 'session',
+        location: { path: resolved },
+        request,
+      },
+    }, expect.any(AbortSignal))
+  })
+
+  it('keeps readBytes relative to an absolute base file on a 0.4 Host', async () => {
+    const root = await workspaceFixture('notes.txt')
+    const resolved = await realpath(root)
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { data: 'AA==' } }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-rc.2',
+      undefined, undefined, () => root)
+
+    await bridge.call({
+      endpoint: 'workspaceFiles/readBytes',
+      payload: {
+        args: {
+          workspaceFileScopeId: 'session',
+          path: 'notes.txt',
+          options: { baseFile: 'base.txt', range: { offset: 1, length: 2 } },
+        },
+      },
+    })
+    expect(dispatch).toHaveBeenLastCalledWith('workspaceFiles/readBytes', {
+      args: {
+        workspaceFileScopeId: 'session',
+        location: { path: 'notes.txt' },
+        options: { baseFile: join(resolved, 'base.txt'), range: { offset: 1, length: 2 } },
+      },
+    }, expect.any(AbortSignal))
+  })
+
+  it('translates legacy file-change subscriptions to a 0.4 location', async () => {
+    const root = await workspaceFixture('notes.txt')
+    const resolved = await realpath(root)
+    const open = vi.fn(async () => (async function* () {
+      yield { kind: 'ready' }
+    })())
+    const bridge = new HarnessRemoteBridge(
+      gateway({ open }),
+      vi.fn(async () => undefined),
+      undefined,
+      '0.4.0-rc.2',
+      undefined,
+      undefined,
+      () => root,
+    )
+
+    await expect(bridge.openStream({
+      streamId: 'file-changes-040',
+      endpoint: 'workspaceFiles/changes',
+      payload: { args: { workspaceFileScopeId: 'session-1', path: 'notes.txt' } },
+    })).resolves.toEqual({ opened: true, streamId: 'file-changes-040' })
+    expect(open).toHaveBeenCalledWith(
+      'workspaceFiles/changes',
+      {
+        args: {
+          workspaceFileScopeId: 'session-1',
+          location: { path: join(resolved, 'notes.txt') },
+        },
+      },
+      expect.any(AbortSignal),
+    )
+  })
+
+  it.each(['workspace/updateEnvironment', 'workspace/checkResources', 'workspace/archiveAllSessions', 'session/resumeQueue'])(
+    'forwards the DSH 0.4 endpoint %s',
+    async endpoint => {
+      const dispatch = vi.fn(async () => ({ ok: true as const, value: {} }))
+      const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-rc.2')
+      const payload = { args: { request: { sessionId: 'session-1' } } }
+      await expect(bridge.call({ endpoint, payload })).resolves.toMatchObject({ ok: true })
+      expect(dispatch).toHaveBeenCalledWith(endpoint, payload, expect.any(AbortSignal))
+    },
+  )
+
+  it('forwards the DSH 0.4 session search stream', async () => {
+    const open = vi.fn(async () => (async function* () {
+      yield { type: 'done', hasMore: false, available: true, complete: true }
+    })())
+    const bridge = new HarnessRemoteBridge(gateway({ open }), vi.fn(async () => undefined), undefined, '0.4.0-rc.2')
+    const payload = { args: { request: { query: 'needle', archived: 'include' } } }
+
+    await expect(bridge.openStream({
+      streamId: 'search-040',
+      endpoint: 'session/searchStream',
+      payload,
+    })).resolves.toEqual({ opened: true, streamId: 'search-040' })
+    expect(open).toHaveBeenCalledWith('session/searchStream', payload, expect.any(AbortSignal))
+  })
+
   it('does not forward a live working directory that resolves through a symlink', async () => {
     const root = await workspaceFixture('original.txt')
     const other = await workspaceFixture('notes.txt')
@@ -214,7 +348,7 @@ describe('HarnessRemoteBridge', () => {
     }
   })
 
-  it.each(['0.1.5-rc.1', '0.2.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.5'])('selects the renamed command attachment field for a %s Host', async version => {
+  it.each(['0.1.5-rc.1', '0.2.0-rc.1', '0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-rc.2'])('selects the renamed command attachment field for a %s Host', async version => {
     const dispatch = vi.fn(async (_endpoint: string, payload: { args: Record<string, unknown> }) => {
       expect(payload.args).toEqual({ agentId: 'session-1', line: '/goal complete', submittedAttachments: [] })
       return { ok: true as const, value: { commandId: 'cmd-0.1.5' } }

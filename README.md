@@ -11,7 +11,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/blue-soda/ds-harness-remote/releases">Releases</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/liguobao/ds-harness-remote/issues/20">iOS</a>
+  <a href="#browser-workspace-pwa">Browser PWA</a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@ Return to the same Harness session from whichever device is with you. Harness ke
 The DeepSeek Harness desktop edition is supported. When installing manually, use this pinned
 plugin version through DSH's plugin manager:
 
-`@blue-soda/dsh-remote@0.6.2`
+`@blue-soda/dsh-remote@0.6.3`
 
 ## Features
 
@@ -53,10 +53,12 @@ plugin version through DSH's plugin manager:
 - Support the DeepSeek Harness desktop edition with pinned Remote plugin releases
 - Open workspaces from another authorized computer on the same account
 - Reuse the native Harness interface instead of maintaining a separate desktop conversation UI
+- Open the account-level **Browser workspace** from the Host plugin's long-lived link or QR code, install it as a PWA, and choose any Host in the account without exposing the DeepSeek token to the browser
 - Run a terminal-only [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile as a Host and authorize it with a GitHub QR code
 - The Harness Host does not need a public listening port. Connect securely from anywhere with internet access over a bidirectional end-to-end encrypted channel
 - Native workspace files, read-only previews, terminal access, and authorized local development-service previews are available through the Harness sidebar.
-- 0.6.2 supports the DSH `0.3.0-rc.5` plugin manager, session events and workspace file API.
+- 0.6.3 adds the account-level browser workspace/PWA and removes the Android client. It keeps the `0.4.0-rc.2` plugin manager, session events, workspace files and workspace environments support, and still supports `0.3.0-rc.5`.
+- 0.6.2 added DSH `0.4.0-rc.2` support and the plugin-manager, workspace-file, status-stream and account fixes listed in the [changelog](CHANGELOG.md).
 - 0.6.1 treats expired Remote credentials as unauthorized, so a long-offline device re-authorizes through the logged-in DSH session instead of staying on "正在登录…".
 - 0.6.0 confines native workspace-file reads to the workspace and fixes the mobile Remote dialog and stale exit control.
 
@@ -67,7 +69,7 @@ plugin version through DSH's plugin manager:
 Remote supports the DeepSeek Harness desktop edition. Use this pinned plugin version through the
 command-line installation below:
 
-`@blue-soda/dsh-remote@0.6.2`
+`@blue-soda/dsh-remote@0.6.3`
 
 ### dsh-TUI Host
 
@@ -79,7 +81,7 @@ For terminal Host setup with [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI), 
 Add the exact package version through DSH's plugin manager for the `web` profile:
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.3
 ```
 
 `-w` targets the profile's own workspace root. It is required on pnpm below 11, which
@@ -90,13 +92,27 @@ Restart Harness after installation.
 Do not install this package directly with npm. Only `dsh plugin` updates the selected profile and
 adds the bundle's configuration layer.
 
-### Android client
+### Browser workspace (PWA)
 
-This repository's Android app comes from the upstream Remote repository. We maintain our own build as
-[**blue-soda/deepseek-harness-android-app**](https://github.com/blue-soda/deepseek-harness-android-app/tree/master):
-an APK that runs DSH locally on Android and already bundles the Remote plugin.
+The Host's Remote panel keeps its **Browser workspace** link and QR code behind a compact button.
+The link belongs to the account the Host is already authorized for, not to a single Host. The Host
+generates the 256-bit key locally and registers only its SHA-256 digest with the Server; the DeepSeek
+token itself never reaches the browser. The Server then lists every Host in that account.
 
-Tap **Prompts** beside the composer's `+` button to open the saved prompt list, then tap a prompt to send it. Edit prompts in the same panel. Files, Terminal, and Trajectory remain under `+` → **Tool access**.
+Use **Install app** or **Add to Home Screen** in the browser. The installed PWA opens `/app/remote/`,
+shows the Host picker, and loads the selected Host's own DeepSeek Harness frontend through the
+encrypted Relay. One installed app can switch between Hosts in the same account. Browser sessions
+issued by the link last 30 days and survive a Server restart.
+
+The link is long-lived: opening the same link again refreshes its browser session. The Server has no
+web login page, so a browser enters only through this link. **Regenerate** in the plugin rotates the
+Host key and revokes every browser session opened from the old link; deleting the Host in
+`/app/remote/` also disconnects it and revokes its sessions. The Host must be authorized to the Server
+and online to issue a link and to serve its workspace. For a phone install, the Server must be
+reachable over HTTPS so the browser can register the service worker and offer the install prompt.
+
+No Android APK is built or shipped from this repository. Android and other mobile clients use this
+browser PWA.
 
 ### Automated installation (background service)
 
@@ -122,15 +138,15 @@ Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/blue-soda/d
 1. Open **Remote** from the Harness sidebar.
 2. Sign in from the Remote card with your **DeepSeek account**: this fork's plugin offers only that method, and the GitHub/Zhihu QR and account-password entries are gone from the modal (their server-side implementations remain).
 3. The Host starts with control of the current computer enabled. Remote terminal access is also enabled by default; you can turn it off in the detailed Remote settings.
-4. On another device, open the DeepSeek Harness desktop edition or the Android client and sign in to the same account.
-5. Select the online Host, then choose an existing workspace or browse remote directories to open one.
+4. Open the Host's Remote panel and scan the **Browser workspace** QR code or open its link. Install the page as an app if you want a home-screen entry. The existing DSH Desktop and VS Code Remote clients remain available too.
+5. In the browser workspace, select an online Host, then choose a workspace. The selected Host's own DeepSeek Harness UI loads through the encrypted Relay.
 
 The plugin ships `https://sakakibara.ink:8443` as its default Server. To run your own multi-account
-Server, see the [self-hosted Server](apps/server/README.md); its Web page offers sign-in and device status.
+Server, see the [self-hosted Server](apps/server/README.md); its Web page lists the browser workspace's Hosts and their status.
 
 ## Self-hosted Server
 
-Run the optional single-process, Relay-only Server in [`apps/server`](apps/server/README.md). It **supports multiple accounts**: devices and tokens are namespaced per account and stay invisible across them. `DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` configure a **seed account**; other accounts survive restarts. Account creation is **off by default** - enable it with `DSH_SERVER_REGISTRATION_CODE`, or sign in with a DeepSeek platform account (`DSH_SERVER_DEEPSEEK_LOGIN=on`) or a QR provider (`DSH_SERVER_OAUTH_PROVIDER=github|wechat`); `DSH_SERVER_PASSWORD_LOGIN=off` disables password login. The Web page currently offers login and device status only. Point both Host and Client at your Server URL and sign in to the same account; device credentials survive restarts. It is Relay-only: no Remote Web session UI, Admin or WebRTC/TURN. See [`apps/server/README.md`](apps/server/README.md) for the full configuration.
+Run the optional single-process, Relay-only Server in [`apps/server`](apps/server/README.md). It **supports multiple accounts**: devices and tokens are namespaced per account and stay invisible across them. `DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` configure a **seed account**; other accounts survive restarts. The Server has no human web login: a Host authorizes with the DeepSeek account DSH is already using (`DSH_SERVER_DEEPSEEK_LOGIN=on`), and a browser enters only through a Host's long-lived browser workspace link (`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS=true` lets a first-time DeepSeek identity create its Server account). The Server's `/app/remote/` page is the account-level browser workspace Host picker and installable PWA. A Host registers only the SHA-256 digest of a 256-bit key it keeps locally; the link and QR code contain that key in the URL fragment. The Server recognizes the link, keeps a 30-day browser session, and lets the Host regenerate the key or an account delete the Host to revoke access. Point both Host and Client at your Server URL and use the same account; device credentials survive restarts. The Server is Relay-only and does not include the upstream custom Remote Web UI, Admin or WebRTC/TURN; the browser workspace uses each Host's own DSH Web UI over Relay. See [`apps/server/README.md`](apps/server/README.md) for the full configuration.
 
 ## Screenshots
 
@@ -155,17 +171,23 @@ connection status shown in the header.
 ## How it works
 
 ```text
-DSH Desktop / Remote Web / Android
+DSH Desktop / VS Code client
   ↔ authenticated, end-to-end encrypted channel
 Remote Plugin on the Host
   ↔ supported Harness or optional Codex workspace support
 Harness sessions/workspaces or Codex projects
+
+Browser workspace (PWA, /app/remote/)
+  ↔ Server Remote Web bridge
+    ↔ Remote Plugin on the Host
+      ↔ the Host's own DSH Web UI
 ```
 
 The Harness Host does not need a public listening port. You can connect from
 anywhere with internet access, and Remote communicates over a bidirectional end-to-end encrypted channel.
-It switches the client to the selected Host's native Harness API, so the original workspace,
-tools, and permission flow remain on that computer. Every settings namespace currently
+The plugin clients switch to the selected Host's native Harness API; the browser workspace proxies that
+Host's own DSH Web UI. In both cases the original workspace, tools, and permission flow remain on that
+computer. Every settings namespace currently
 registered by the Host can also be configured remotely through the official Harness settings
 API. Credential values remain write-only, and Host-local document/open actions are never exposed.
 
@@ -201,9 +223,10 @@ marked offline.
 ## Experimental Codex workspaces
 
 Remote can also show Codex projects from an authorized Host. Pick one from the normal workspace
-chooser and continue in the existing Harness or Android interface; there is no separate Codex screen
-to learn. The Desktop chooser and Android workspace page can also add a Host directory to the Codex
-project catalog without importing it into Harness storage.
+chooser and continue in the existing Harness interface (Desktop, VS Code, or the browser workspace's
+Host DSH UI); there is no separate Codex screen to learn. The Desktop chooser and the Host's DSH
+workspace chooser can also add a Host directory to the Codex project catalog without importing it into
+Harness storage.
 
 Codex Remote is meant as a convenience layer for your own devices. It supports text prompts, image
 prompts where available, model and permission controls, interrupt, and approvals. It is still

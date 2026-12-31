@@ -132,9 +132,9 @@ describe('PluginControlRuntime settings setup', () => {
     expect(reconnectHost).toHaveBeenCalledOnce()
   })
 
-  it('authorizes a Host before saving its Server without persisting the password', async () => {
+  it('authorizes a Host before saving its Server without persisting the password or dropping its name', async () => {
     const directory = await temporaryDirectory()
-    const settings = settingsBinding({ serverUrl: 'https://old.example.com' })
+    const settings = settingsBinding({ serverUrl: 'https://old.example.com', deviceName: 'Configured Host' })
     const calls: Array<{ url: string; init?: RequestInit }> = []
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
@@ -171,9 +171,8 @@ describe('PluginControlRuntime settings setup', () => {
         settings: { association: { method: 'account', account: 'host@example.com' } },
       },
     })
-    expect(settings.get()).toMatchObject({ serverUrl: 'https://dsh.r2049.cn' })
-    expect(settings.get()).not.toHaveProperty('deviceName')
-    expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({ device: { name: hostname() } })
+    expect(settings.get()).toMatchObject({ serverUrl: 'https://dsh.r2049.cn', deviceName: 'Configured Host' })
+    expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({ device: { name: 'Configured Host' } })
     expect(JSON.stringify(settings.get())).not.toContain('correct horse battery staple')
 
     // One identity means there is no role to switch, and the credential lives in the device directory.

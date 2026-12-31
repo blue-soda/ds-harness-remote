@@ -165,7 +165,7 @@ export class CodexWorkspaceBridge {
 
   private async fileCall(endpoint: string, sessionId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<TypertRpcResult> {
     const root = await this.rootFor(sessionId, signal)
-    const path = typeof args.path === 'string' ? args.path : '.'
+    const path = workspaceFilePath(args)
     const target = await this.safePath(root, path, endpoint === 'workspaceFiles/list')
     try {
       if (endpoint === 'workspaceFiles/list') {
@@ -177,7 +177,14 @@ export class CodexWorkspaceBridge {
           if (info.isSymbolicLink()) continue
           result.push({ name: entry.name, type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other', ...(info.isFile() ? { size: info.size } : {}) })
         }
-        return { ok: true, value: { path, entries: result, truncated: entries.length > 500 } }
+        return {
+          ok: true,
+          value: {
+            path: relative(root, target).replaceAll('\\', '/'),
+            entries: result,
+            truncated: entries.length > 500,
+          },
+        }
       }
       const info = await stat(target)
       const absolutePath = target
@@ -215,7 +222,7 @@ export class CodexWorkspaceBridge {
 
   private async watchChanges(sessionId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<AsyncIterable<unknown>> {
     const root = await this.rootFor(sessionId, signal)
-    const target = await this.safePath(root, typeof args.path === 'string' ? args.path : '.', true)
+    const target = await this.safePath(root, workspaceFilePath(args), true)
     const queue = new AsyncQueue<unknown>()
     const watcher = watch(target, { recursive: false })
     const abort = () => { watcher.return?.(); queue.end() }
@@ -508,6 +515,12 @@ function screenOf(terminal: TerminalContext): string {
 }
 
 function argsOf(payload: unknown): Record<string, unknown> { const value = isRecord(payload) ? payload : {}; return isRecord(value.args) ? value.args : value }
+/** A workspace-file target in either the 0.3 `path` or 0.4 `location` shape. */
+function workspaceFilePath(args: Record<string, unknown>): string {
+  const location = isRecord(args.location) ? args.location : undefined
+  if (typeof location?.path === 'string' && location.path.length > 0) return location.path
+  return typeof args.path === 'string' && args.path.length > 0 ? args.path : '.'
+}
 function isRecord(value: unknown): value is Record<string, any> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 function stringId(value: unknown): string { if (typeof value !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(value)) throw new RpcError('INVALID_MESSAGE', 'The terminal identifier is invalid.'); return value }
 function bounded(value: unknown, fallback: number, max: number): number { return typeof value === 'number' && Number.isInteger(value) && value > 0 ? Math.min(value, max) : fallback }

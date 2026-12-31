@@ -462,8 +462,10 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
         case '$events/result': return business(await this.answerRemoteEvent(args, signal))
         case 'workspace/list': {
           const catalog = await this.refreshCatalog(signal)
+          const workspaces = nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId)
           return business(success({
-            items: nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId).map(nativeWorkspace),
+            items: workspaces.map(nativeWorkspace),
+            environments: workspaces.map(nativeEnvironment),
             archivedSessionIds: catalog.sessions.filter(item => item.archived).map(item => item.id),
             // `WorkspaceBaseline` declares this field, and the client reads its length
             // directly: omitting it throws instead of rendering an empty pin list.
@@ -473,6 +475,8 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
         case 'workspace/create': return business(await this.createWorkspace(requestArg(args), signal))
         case 'workspace/rename': return business(await this.renameWorkspace(requestArg(args)))
         case 'workspace/delete': return business(failure('workspace-read-only', 'CodeX virtual Workspaces cannot be deleted.'))
+        case 'workspace/updateEnvironment': return business(failure('workspace-read-only', 'CodeX virtual Workspace environments are read-only.'))
+        case 'workspace/checkResources': return business(success({ unavailable: [] }))
         case 'workspace/insertBefore': return business({
           workspaceIds: nativeVisibleWorkspaces(await this.currentCatalog(signal), this.selectedWorkspaceId).map(item => item.workspaceId),
         })
@@ -496,6 +500,7 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
         case 'session/cancel': return business(await this.cancel(requestArg(args), signal))
         case 'session/rename': return business(await this.renameSession(requestArg(args), signal))
         case 'session/updateQueue': return business(failure('queue-item-not-found', 'CodeX does not expose a DSH inbox queue.'))
+        case 'session/resumeQueue': return business(failure('queue-item-not-found', 'CodeX does not expose a DSH inbox queue.'))
         case 'session/attachment': return business(await this.attachment(requestArg(args), signal))
         case 'session/modelCatalog': return business(success(modelCatalog(await this.models(signal))))
         case 'session/models': {
@@ -551,6 +556,7 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
     if (endpoint === 'workspace/follow') return this.workspaceFollow(signal)
     if (endpoint === 'session/control') return this.sessionControl(signal)
     if (endpoint === 'session/follow') return this.sessionFollow(requestArg(args), signal)
+    if (endpoint === 'session/searchStream') return this.searchSessionsStream(requestArg(args), signal)
     if (endpoint === '$events') return this.remoteEvents(signal)
     // Same delegation as the unary path: a stream the CodeX domain does not own is the
     // local shell's (the plugin registry's own events stream, for instance), and
@@ -808,14 +814,68 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
     })
   }
 
+  /**
+   * DSH 0.4 replaced the unary session/search endpoint with a stream carrying
+   * ranked matches and a final done frame. CodeX Remote searches its own
+   * catalog, so the frames are produced here instead of delegating to a local
+   * Host that holds no CodeX Sessions.
+   */
+  private async searchSessionsStream(request: JsonRecord, signal: AbortSignal): Promise<AsyncIterable<unknown>> {
+    const query = requiredString(request.query, 'query').trim()
+    if (query.length === 0 || query.length > 500 || query.includes('\0')) {
+      throw Object.assign(new Error('The CodeX Session search query is invalid.'), {
+        isDSHRemoteError: true as const,
+        code: 'bad-request',
+        details: {},
+      })
+    }
+    const catalog = await this.currentCatalog(signal)
+    const needle = query.toLocaleLowerCase()
+    const items = catalog.threads.flatMap(thread => {
+      const session = projectCodexThread(thread)
+      if (session === undefined) return []
+      const candidates: Array<{ field: 'title' | 'prompt'; value: string | undefined }> = [
+        { field: 'title', value: session.title },
+        { field: 'prompt', value: session.preview },
+        { field: 'title', value: session.cwd },
+        { field: 'title', value: session.nativeId },
+      ]
+      const match = candidates.find(candidate => candidate.value !== undefined
+        && candidate.value.length > 0
+        && candidate.value.toLocaleLowerCase().includes(needle))
+      if (match?.value === undefined) return []
+      const snippet = truncateCodePoints(match.value, SESSION_SEARCH_SNIPPET_CODE_POINTS)
+      const start = snippet.toLocaleLowerCase().indexOf(needle)
+      return [{
+        sessionId: session.id,
+        ...(session.title === undefined ? {} : { title: session.title }),
+        field: match.field,
+        snippet,
+        highlights: start < 0 ? [] : [{ start, end: start + needle.length }],
+      }]
+    })
+    const visible = items.slice(0, SESSION_SEARCH_RESULT_LIMIT)
+    return (async function* () {
+      yield { type: 'matches', items: visible }
+      yield {
+        type: 'done',
+        hasMore: items.length > SESSION_SEARCH_RESULT_LIMIT,
+        available: true,
+        complete: true,
+      }
+    })()
+  }
+
   private async workspaceFollow(signal: AbortSignal): Promise<AsyncIterable<unknown>> {
     const queue = new AsyncValueQueue(signal)
     this.workspaceStreams.add(queue)
     const catalog = await this.refreshCatalog(signal)
+    const workspaces = nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId)
     queue.push({
       type: 'baseline',
       value: {
-        items: nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId).map(nativeWorkspace),
+        items: workspaces.map(nativeWorkspace),
+        environments: workspaces.map(nativeEnvironment),
         archivedSessionIds: catalog.sessions.filter(item => item.archived).map(item => item.id),
         // Required by `WorkspaceBaseline`; CodeX virtual Workspaces hold no pins.
         pinnedSessionIds: [],
@@ -1940,6 +2000,7 @@ export class CodexVirtualHarness implements RemoteTypertGatewayTarget {
   private publishWorkspaceBaseline(catalog: CatalogState): void {
     for (const queue of this.workspaceStreams) {
       for (const workspace of nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId)) {
+        queue.push({ type: 'environment', environment: nativeEnvironment(workspace) })
         queue.push({ type: 'upsert', workspace: nativeWorkspace(workspace) })
       }
       queue.push({ type: 'archived', archivedSessionIds: catalog.sessions.filter(item => item.archived).map(item => item.id) })
@@ -2671,9 +2732,34 @@ function fileLocations(item: JsonRecord): Array<{ path: string }> {
     .map(path => ({ path }))
 }
 
-function nativeWorkspace(view: CodexVirtualWorkspaceView): Omit<CodexVirtualWorkspaceView, 'sessionCount'> {
+/**
+ * DSH 0.4 projects a Workspace through its default environment. CodeX Remote
+ * has one directory per virtual Workspace, so that directory becomes the
+ * environment's single resource.
+ */
+function virtualEnvironmentId(workspaceId: string): string {
+  return `codex-environment:${workspaceId}`
+}
+
+function nativeEnvironment(view: CodexVirtualWorkspaceView): {
+  environmentId: string
+  resources: Array<{ kind: 'dir'; path: string }>
+  createdAt: string
+  updatedAt: string
+} {
+  return {
+    environmentId: virtualEnvironmentId(view.workspaceId),
+    resources: [{ kind: 'dir', path: view.path }],
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+  }
+}
+
+function nativeWorkspace(view: CodexVirtualWorkspaceView): Omit<CodexVirtualWorkspaceView, 'sessionCount'> & {
+  defaultEnvironmentId: string
+} {
   const { sessionCount: _sessionCount, ...workspace } = view
-  return workspace
+  return { ...workspace, defaultEnvironmentId: virtualEnvironmentId(view.workspaceId) }
 }
 
 function nativeVisibleWorkspaces(catalog: CatalogState, selectedWorkspaceId?: string): CodexVirtualWorkspaceView[] {

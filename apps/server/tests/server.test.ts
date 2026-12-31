@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
 import { createControlFrame } from '@dsh-remote/protocol'
@@ -164,6 +164,127 @@ describe('account and device authorization', () => {
     expect((await request('/auth/refresh', 'POST', { deviceId: d.deviceId, refreshToken: d.refreshToken })).status).toBe(401)
   })
 })
+describe('browser workspace login', () => {
+  it('keeps a long-lived Host link session across uses and Server restarts', async () => {
+    const d = await device('host')
+    const key = randomBytes(32).toString('base64url')
+    const digest = createHash('sha256').update(key).digest('hex')
+    expect((await request('/devices/self/browser-access', 'POST', { hash: digest }, d.accessToken)).status).toBe(200)
+
+    const redeem = await request('/auth/browser-access/redeem', 'POST', { key })
+    expect(redeem.status).toBe(200)
+    const setCookie = redeem.headers.get('set-cookie')!
+    const cookie = setCookie.split(';')[0]!
+    expect(setCookie).toContain('HttpOnly')
+    expect(setCookie).toContain('SameSite=Strict')
+    expect(setCookie).toContain('Max-Age=2592000')
+    expect((await request('/auth/me', 'GET', undefined, undefined, { Cookie: cookie })).status).toBe(200)
+    // The same link can be opened again while the Host key is unchanged.
+    expect((await request('/auth/browser-access/redeem', 'POST', { key })).status).toBe(200)
+
+    // The PWA session is durable; it must not depend on the process that issued it.
+    await app.close()
+    await start()
+    expect((await request('/auth/me', 'GET', undefined, undefined, { Cookie: cookie })).status).toBe(200)
+    expect((await request('/auth/logout', 'POST', {}, undefined, { Cookie: cookie })).status).toBe(200)
+    expect((await request('/auth/me', 'GET', undefined, undefined, { Cookie: cookie })).status).toBe(401)
+  })
+
+  it('requires a Host device credential, rejects bad links and blocks cross-origin redemption', async () => {
+    const d = await device('host')
+    const key = randomBytes(32).toString('base64url')
+    const digest = createHash('sha256').update(key).digest('hex')
+    expect((await request('/devices/self/browser-access', 'POST', { hash: digest }, accountToken)).status).toBe(401)
+    expect((await request('/auth/browser-access/redeem', 'POST', { key: randomBytes(32).toString('base64url') })).status).toBe(401)
+    expect((await request('/devices/self/browser-access', 'POST', { hash: digest }, d.accessToken)).status).toBe(200)
+    expect((await request('/auth/browser-access/redeem', 'POST', { key }, undefined, {
+      Origin: 'https://attacker.example',
+    })).status).toBe(403)
+  })
+
+  it('revokes browser sessions when a Host rotates its key or the account deletes the Host', async () => {
+    const d = await device('host')
+    const register = async (key: string) => request('/devices/self/browser-access', 'POST', {
+      hash: createHash('sha256').update(key).digest('hex'),
+    }, d.accessToken)
+    const firstKey = randomBytes(32).toString('base64url')
+    await register(firstKey)
+    const first = await request('/auth/browser-access/redeem', 'POST', { key: firstKey })
+    const firstCookie = first.headers.get('set-cookie')!.split(';')[0]!
+    expect((await request('/auth/me', 'GET', undefined, undefined, { Cookie: firstCookie })).status).toBe(200)
+
+    const secondKey = randomBytes(32).toString('base64url')
+    await register(secondKey)
+    expect((await request('/auth/me', 'GET', undefined, undefined, { Cookie: firstCookie })).status).toBe(401)
+    expect((await request('/auth/browser-access/redeem', 'POST', { key: firstKey })).status).toBe(401)
+    const second = await request('/auth/browser-access/redeem', 'POST', { key: secondKey })
+    const secondCookie = second.headers.get('set-cookie')!.split(';')[0]!
+
+    const deleted = await request(`/account/devices/${d.deviceId}`, 'DELETE', undefined, undefined, { Cookie: secondCookie })
+    expect(deleted.status).toBe(200)
+    expect((await request('/auth/me', 'GET', undefined, undefined, { Cookie: secondCookie })).status).toBe(401)
+    const listed = await request('/account/devices', 'GET', undefined, accountToken)
+    expect(listed.status).toBe(200)
+    expect(listed.data.items.map((item: { deviceId: string }) => item.deviceId)).not.toContain(d.deviceId)
+  })
+
+  it('redirects the removed login page to the Host-link entry', async () => {
+    const response = await fetch(`${base}/app/login`, { redirect: 'manual' })
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe('/app/remote/')
+    expect((await request('/auth/providers')).status).toBe(404)
+    expect((await request('/auth/browser-ticket', 'POST', undefined, accountToken)).status).toBe(404)
+  })
+
+  it('refuses to register one browser key digest on two Hosts', async () => {
+    const first = await device('host'), second = await device('host')
+    const digest = createHash('sha256').update(randomBytes(32).toString('base64url')).digest('hex')
+    expect((await request('/devices/self/browser-access', 'POST', { hash: digest }, first.accessToken)).status).toBe(200)
+    const duplicate = await request('/devices/self/browser-access', 'POST', { hash: digest }, second.accessToken)
+    expect(duplicate.status).toBe(409)
+    expect(duplicate.data.error.code).toBe('BROWSER_ACCESS_CONFLICT')
+  })
+
+  it('disconnects a Host immediately when the account deletes it', async () => {
+    const d = await device('host')
+    const host = await socket(d)
+    await host.next('hello.ack')
+    const closed = once(host.ws, 'close')
+    const observer = await device('client')
+    expect((await request(`/account/devices/${d.deviceId}`, 'DELETE', undefined, accountToken)).status).toBe(200)
+    await closed
+    expect((await request(`/devices/${d.deviceId}`, 'GET', undefined, observer.accessToken)).status).toBe(404)
+  })
+
+  it('keeps the browser bridge client hidden while its Host can still resolve it', async () => {
+    const owner = await device('client')
+    const keys = generateKeyPair()
+    const bridge = {
+      deviceId: randomUUID(), name: 'Remote Web', platform: 'server', identityKey: keys.publicKey, clientVersion: 'remote-web',
+    }
+    const credentials = app.store.registerManaged(account, bridge, 'remote-web')
+    const listed = await request('/devices', 'GET', undefined, owner.accessToken)
+    expect(listed.data.items.map((item: { deviceId: string }) => item.deviceId)).not.toContain(bridge.deviceId)
+    // The Host's deviceFor call uses this per-id route and must still see the identity it is asked to trust.
+    const resolved = await request(`/devices/${bridge.deviceId}`, 'GET', undefined, owner.accessToken)
+    expect(resolved.status).toBe(200)
+    expect(resolved.data.identityKey).toBe(keys.publicKey)
+    expect(credentials.accessToken).toBeTruthy()
+  })
+
+  it('serves the account PWA manifest, worker and registration script without a session', async () => {
+    const manifest = await fetch(`${base}/app/remote/manifest.webmanifest`)
+    expect(manifest.status).toBe(200)
+    expect(manifest.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8')
+    expect((await manifest.json() as { start_url: string }).start_url).toBe('/app/remote/')
+    const worker = await fetch(`${base}/app/remote/sw.js`)
+    expect(worker.status).toBe(200)
+    expect(worker.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
+    expect(await worker.text()).toContain('fetch(event.request)')
+    expect((await fetch(`${base}/app/remote/remote-web.js`)).status).toBe(200)
+  })
+})
+
 describe('control authorization and encrypted relay', () => {
   it('relays real Noise IK ciphertext and rejects replay', async () => {
     const ctx = await connection(), { initiator, responder } = await handshake(ctx)

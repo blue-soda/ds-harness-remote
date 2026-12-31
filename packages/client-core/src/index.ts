@@ -227,6 +227,7 @@ function transportSendError(error: unknown): Error {
 }
 
 export type { EventPayload, RemoteEventName, RemoteTransport }
+export * from './secure-transport.js'
 export * from './remote-gateway.js'
 export * from './harness-alpha-client.js'
 export * from './codex-client.js'

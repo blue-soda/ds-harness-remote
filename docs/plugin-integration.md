@@ -94,7 +94,7 @@ GET /api/v1/auth/oauth/github/status
 {serverUrl}/api/v1/auth/oauth/github/start?return_to=/app
 ```
 
-当前 Server 完成 Web 授权后会回到同源 `/app?token=<accountToken>`。Android Client 可使用固定 App scheme `dshremote://oauth` 作为 `return_to`，Server 会回跳 `dshremote://oauth?token=<accountToken>`；除此之外的外部 URL 或自定义 scheme 必须被规范化为 `/app`，避免开放重定向。
+当前 Server 完成上游 Web 授权后会回到同源 `/app?token=<accountToken>`。除同源地址外的外部 URL 或自定义 scheme 必须被规范化为 `/app`，避免开放重定向。Android 客户端及固定 `dshremote://oauth` 回跳已在 0.6.3 移除；账号级浏览器工作区使用 §12 的 Host 长期链接，不走这个 OAuth 回跳，生产入口也不提供网页登录。
 
 桌面插件使用一次性扫码会话，`provider` 可为 `zhihu` 或 `github`；省略时为兼容旧客户端默认使用 `zhihu`：
 
@@ -464,10 +464,27 @@ server changed       → NO_SERVER（切换到该 Server 独立的本地状态�
 - device access/refresh token；
 - X25519 private key；
 - 尚未使用的主机匹配码；
+- 浏览器工作区密钥、浏览器会话 Cookie 或 DeepSeek grant；
 - Noise handshake secret 或解密后的业务 payload。
 
 可以记录经过截断或哈希处理的 deviceId、connectionId、错误码和连接阶段。生产环境必须校验证书，不允许“忽略 TLS 错误”。
 
+## 12. 浏览器工作区链接
+
+已授权到 Server 的 Host 在 Remote 面板中用紧凑按钮展示账号级浏览器工作区。插件通过 `HostServerApi.browserAccessKey()` 取得 Host 本地密钥并向 Server 注册摘要：
+
+```http
+POST /api/v1/devices/self/browser-access
+Authorization: Bearer <Host device access token>
+-> { registered: true }        body: { hash: "<SHA-256 of the Host-local key>" }
+```
+
+密钥保存在 `server-credentials.json` 同目录的 `browser-access.key`（`0600`），由 Host 生成；Server 只保存摘要。插件把密钥放进 URL 片段（`/app/remote/#key=<key>`）并生成二维码。控制接口 `remoteWeb.link` 返回 `{ url, qrDataUrl }`，没有过期时间；传入 `{ rotate: true }` 时轮换本地密钥，Server 随即删除旧密钥打开的浏览器会话。浏览器兑换链接后得到 30 天 Server 会话，再列出该账号下的 Host。
+
+浏览器工作区复用 Host 自己的 DSH Web 前端，Host 插件通过 `remoteWeb.describe`/`remoteWeb.call` 在 Host 内换取 DSH Web Cookie 并转发 HTTP/WebSocket；Server 不接收启动 token 或 Cookie。Server 还会在被代理 DSH HTML 中写入 Host 身份 meta（`dsh-remote-host-id`、`dsh-remote-host-name`）。插件读取后只显示“已连接 <Host> Host”，隐藏其他 Host 的选择入口。完整的信任边界和反向代理要求见 [browser-workspace.md](browser-workspace.md)。
+
+浏览器入口只有 Host 的长期链接；网页端不做登录，也不实现公网 DeepSeek OAuth 回调。Host 的 DeepSeek grant 只用于 Host 授权，Server 验证一次后丢弃。链接失效、会话过期或被吊销后，用户应回到 Host 的 Remote 面板重新打开或重新生成链接。
+
 ## 自部署 Server
 
-本仓库 `apps/server` 提供上述账号密码、设备注册/刷新、设备详情和 Control/Relay API 子集（**自有角色注册端点已于 2026-10-05 删除**，见 §5.4），且**支持多账号**（设备与令牌按账号命名空间隔离，跨账号互不可见）。`DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` 只是**启动种子账号**，其余账号在重启后保留；**建号默认关闭**，需要时用 `DSH_SERVER_REGISTRATION_CODE` 开启注册码注册，也可选用 DeepSeek 平台登录（`DSH_SERVER_DEEPSEEK_LOGIN=on`）或扫码 provider。配置自定义 Server 地址后按对应方式登录。运行方法见 [README](../apps/server/README.zh.md)。
+本仓库 `apps/server` 提供设备注册/刷新、设备详情、Control/Relay API 子集、浏览器工作区链接与 `/app/remote/` 桥接（**自有角色注册端点已于 2026-10-05 删除**，见 §5.4），且**支持多账号**（设备与令牌按账号命名空间隔离，跨账号互不可见）。`DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` 只是**启动种子账号**，其余账号在重启后保留。Host 用 DSH 的 DeepSeek 账号访问 `POST /api/v1/auth/deepseek` 授权；网页端没有登录，浏览器只能从 Host 链接进入。`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS=true` 时首次出现的 DeepSeek 身份可为 Host 建号。账号密码、注册码和扫码授权后端仅作为测试/互操作替身保留，生产入口不挂载。运行方法见 [README](../apps/server/README.zh.md)。

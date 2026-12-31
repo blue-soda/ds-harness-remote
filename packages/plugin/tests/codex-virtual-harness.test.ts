@@ -1281,6 +1281,25 @@ describe('CodexVirtualHarness', () => {
       items: [{ sessionId: 'codex:thr_1', snippet: 'Native renderer' }],
       hasMore: false,
     } })
+    const searchStream = await target.open(
+      'session/searchStream',
+      { args: { request: { query: 'native renderer', archived: 'include' } } },
+      new AbortController().signal,
+    )
+    const frames = []
+    for await (const frame of searchStream) frames.push(frame)
+    expect(frames).toEqual([
+      {
+        type: 'matches',
+        items: [expect.objectContaining({
+          sessionId: 'codex:thr_1',
+          snippet: 'Native renderer',
+          field: expect.any(String),
+          highlights: expect.any(Array),
+        })],
+      },
+      { type: 'done', hasMore: false, available: true, complete: true },
+    ])
 
     await target.api.sessions.prompt({
       rpcId: 'prompt-created-1' as never,

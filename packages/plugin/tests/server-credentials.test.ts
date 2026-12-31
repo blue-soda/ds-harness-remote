@@ -112,3 +112,22 @@ describe('credential refresh process lock', () => {
     await expect(stat(lock)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
+
+describe('browser workspace key', () => {
+  it('keeps one private Host-local key and replaces it only when asked', async () => {
+    const path = await directory()
+    const store = new ServerCredentialStore(path)
+    const first = await store.ensureBrowserAccessKey()
+    expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/u)
+    expect(await store.loadBrowserAccessKey()).toBe(first)
+    expect(await store.ensureBrowserAccessKey()).toBe(first)
+    if (process.platform !== 'win32') {
+      expect((await stat(join(path, 'browser-access.key'))).mode & 0o777).toBe(0o600)
+    }
+    const rotated = await store.ensureBrowserAccessKey(true)
+    expect(rotated).not.toBe(first)
+    expect(await store.loadBrowserAccessKey()).toBe(rotated)
+    await store.clear()
+    expect(await store.loadBrowserAccessKey()).toBeUndefined()
+  })
+})

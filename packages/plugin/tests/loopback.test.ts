@@ -55,6 +55,51 @@ describe('restricted loopback HTTP / WebSocket preview', () => {
     expect(Buffer.concat(chunks).equals(data)).toBe(true)
     expect(await h.call({ op: 'http.open', id: randomUUID(), port, path: '/redirect', method: 'GET', headers: [] })).toMatchObject({ status: 302 })
   })
+  it('streams a request body across bounded frames and waits for the response head', async () => {
+    const body = Buffer.alloc(2 * 1024 * 1024 + 13, 37)
+    let received: Buffer | undefined
+    let requestEncoding: string | undefined
+    const port = await listen(createServer((req, res) => {
+      requestEncoding = req.headers['transfer-encoding']
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        received = Buffer.concat(chunks)
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ bytes: received.length }))
+      })
+    }))
+    const h = host([port])
+    const id = randomUUID()
+    await expect(h.call({
+      op: 'http.open', id, port, path: '/upload', method: 'POST',
+      headers: [['content-type', 'application/octet-stream']], stream: true,
+    })).resolves.toEqual({ streaming: true })
+    expect(requestEncoding).toBeUndefined()
+    for (let offset = 0; offset < body.length; offset += 256 * 1024) {
+      const chunk = body.subarray(offset, Math.min(offset + 256 * 1024, body.length))
+      await expect(h.call({ op: 'http.write', id, data: chunk.toString('base64') }))
+        .resolves.toEqual({ written: chunk.length })
+    }
+    await expect(h.call({ op: 'http.end', id })).resolves.toEqual({ ended: true })
+    await expect(h.call({ op: 'http.head', id })).resolves.toMatchObject({ status: 200 })
+    const chunks: Buffer[] = []
+    while (true) {
+      const value = await h.call({ op: 'http.read', id }) as LoopbackRead
+      chunks.push(Buffer.from(value.data, 'base64'))
+      if (value.done) break
+    }
+    expect(received?.equals(body)).toBe(true)
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ bytes: body.length })
+  })
+  it('rejects stream operations on a buffered HTTP handle', async () => {
+    const port = await listen(createServer((_req, res) => res.end('ok')))
+    const h = host([port])
+    const id = randomUUID()
+    await h.call({ op: 'http.open', id, port, path: '/', method: 'GET', headers: [] })
+    await expect(h.call({ op: 'http.write', id, data: '' })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(h.call({ op: 'http.end', id })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+  })
   it('revokes HTTP handles and pending reads while keeping allowed ports usable', async () => {
     const revoked = createServer((_req, res) => { res.writeHead(200); res.flushHeaders() })
     const sockets = new Set<import('node:net').Socket>()

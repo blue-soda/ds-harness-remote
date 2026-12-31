@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPair } from '@dsh-remote/crypto'
@@ -422,6 +423,37 @@ describe('HostServerApi', () => {
       device: { deviceId: identity.deviceId },
     })
     expect(vi.mocked(fetchMock).mock.calls[1]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer web-account-token-value' })
+  })
+
+  it('stores a browser workspace key locally and registers only its digest', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-server-browser-access-'))
+    directories.push(directory)
+    const store = new ServerCredentialStore(directory)
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/auth/login')) return json({
+        token: 'web-account-token-value',
+        expiresAt: Date.now() + 600_000,
+        account: 'host@example.com',
+        profile: {},
+        isAdmin: false,
+      })
+      if (url.endsWith('/devices/self/browser-access')) return json({ registered: true })
+      return json(tokens())
+    }) as unknown as typeof fetch
+    const identity = hostIdentity()
+    const api = new HostServerApi('https://example.org', store, fetchMock)
+    await api.authorizeWithAccount(identity, 'host@example.com', 'correct horse battery staple')
+    const key = await api.browserAccessKey()
+    expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/u)
+    expect(await store.loadBrowserAccessKey()).toBe(key)
+    const registration = vi.mocked(fetchMock).mock.calls.find(([input]) => String(input).endsWith('/devices/self/browser-access'))
+    expect(registration?.[1]?.headers).toMatchObject({ Authorization: 'Bearer access-token-value' })
+    expect(JSON.parse(String(registration?.[1]?.body))).toEqual({
+      hash: createHash('sha256').update(key).digest('hex'),
+    })
+    const rotated = await api.browserAccessKey({ rotate: true })
+    expect(rotated).not.toBe(key)
   })
 })
 

@@ -2,13 +2,30 @@
 
 状态：Draft v0.1
 日期：2026-08-15
-实现状态：**本仓库 `apps/server` 是本项目维护并部署的自部署 Server；支持账号/设备授权、Control/Noise handshake forwarding 与 opaque Relay。WebRTC/TURN/Admin 尚未纳入当前 Server 实现。**
+实现状态：**本仓库 `apps/server` 是本项目维护并部署的自部署 Server；支持账号/设备授权、Control/Noise handshake forwarding、opaque Relay，以及账号级浏览器工作区（Host 签发的长期浏览器链接、Host DSH Web 代理、Host 管理、可安装 PWA）。网页端不做人工登录。WebRTC/TURN/Admin 尚未纳入当前 Server 实现；Android 客户端已在 0.6.3 移除。**
 
 ## 0. 仓库边界（规范性）
 
 本文保留 Server 的设计与互操作契约。用户于 2026-09-19 授权在当前仓库实现自部署版本，其运行方式与支持的 API 见 [自部署 Server 说明](../apps/server/README.zh.md)。
 
-实现版本使用环境变量种子账号的多账号模型和 JSON 文件持久化，支持 Control/Noise handshake forwarding/opaque Relay。Web 提供 landing、登录与设备状态页（landing 含安装与连接指引、安全说明；主题跟随系统并支持手动切换）。后文记录 Server 的完整设计目标，未实现的能力不会被声明为可用。
+实现版本使用环境变量种子账号的多账号模型和 JSON 文件持久化，支持 Control/Noise handshake forwarding/opaque Relay。Web 提供 landing 和 `/app/remote/` 账号级浏览器工作区（可安装 PWA），不提供网页登录；浏览器只能通过 Host 的长期链接进入。后文记录 Server 的完整设计目标，未实现的能力不会被声明为可用。
+
+## 0.1 当前实现补充（2026-12-31）
+
+浏览器工作区是本仓库对上游 Remote Web 的替代边界：不复制上游站点 UI，而是由 Server 代理每个 Host 自己的 DSH Web 前端。实现细节和信任边界见 [browser-workspace.md](browser-workspace.md)。
+
+- `POST /api/v1/devices/self/browser-access`：Host 设备凭据注册浏览器工作区密钥的 SHA-256 摘要；`DELETE` 撤销摘要及其来源浏览器会话。
+- `POST /api/v1/auth/browser-access/redeem`：以 Host 本地密钥兑换 30 天 HttpOnly 浏览器会话；Server 只按摘要查找 Host，不保存密钥明文。
+- `GET /app/remote/`：账号级 Host 管理页；manifest、Service Worker 与注册脚本也位于该路径下。`/app/login` 只重定向到这里，不存在登录页。
+- `DELETE /api/v1/account/devices/<hostDeviceId>`：浏览器会话删除 Host，立即断开连接并吊销其来源浏览器会话。
+- `GET /app/remote/<hostDeviceId>/`：通过 Relay 代理该 Host 的 DSH Web HTTP；WebSocket Upgrade 走同一前缀。被代理的 DSH HTML 会注入 `dsh-remote-host-id` / `dsh-remote-host-name`，插件据此只显示当前已连接的 Host。
+- Server 为每个 `(账号, Host)` 维护隐藏的 `Remote Web` 托管设备身份（`remote-web-identities.json`，`0600`），用它与 Host 建立 Noise 加密通道。Host 在本地用 DSH 启动 token 换取 DSH Web Cookie，Server 不接触该 token/Cookie；Host 从响应中移除 `Set-Cookie`。
+- 大于 1 MiB 或长度未知的上传请求使用 loopback 扩展的 `http.write`/`http.end`/`http.head` 流式转发；详见 [protocol.md](protocol.md) 的 Restricted loopback preview 小节。
+- Host 本地密钥为 256 位随机值，`browser-access.key` 权限 `0600`；链接密钥在 URL 片段 `#key=`。重新生成会轮换密钥、吊销旧浏览器会话；删除 Host、重新授权 Host、Host 退出授权或账号密码变更都会吊销相关会话。
+- 摘要只能属于一台设备，重复注册会被拒绝；兑换与注册受每 IP 限流约束。
+- 账号密码变更会清理该账号的长期浏览器会话和进程内 Web 会话；其他账号不受影响。
+
+Browser Launcher 的 `POST /api/v1/auth/browser-authorizations/exchange` 仍属于上游完整站点契约，本仓库 Server 不实现。浏览器工作区使用 Host 的长期链接，不需要网页端 OAuth 或 DeepSeek 回调；DeepSeek grant 只由 Host 提交一次用于身份验证，Server 用完即弃。完整流程和信任边界见 [browser-workspace.md](browser-workspace.md)。
 
 ## 1. 定位
 

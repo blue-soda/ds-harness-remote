@@ -3,7 +3,7 @@ import { fromBase64Url, toBase64Url } from '@dsh-remote/crypto'
 import { deviceTokenPairSchema, type DeviceTokenPair as TokenPair } from '@dsh-remote/protocol'
 import type { RtcIceServer } from '@dsh-remote/webrtc'
 import type { HostIdentity } from './identity-store.js'
-import { ServerCredentialsBusyError, type ServerCredentialStore, type ServerCredentials } from './server-credentials.js'
+import { ServerCredentialsBusyError, browserAccessDigest, type ServerCredentialStore, type ServerCredentials } from './server-credentials.js'
 import { normalizeServerUrl } from './config.js'
 import { PLUGIN_VERSION } from './version.js'
 
@@ -162,6 +162,31 @@ export class HostServerApi {
     }
   }
 
+  /**
+   * Return the Host-local browser workspace key and register its digest with
+   * the Server. The key is generated and kept on this machine; the Server only
+   * learns its SHA-256 digest, which lets it recognize the bearer link without
+   * being able to reconstruct it.
+   */
+  async browserAccessKey(options: { rotate?: boolean } = {}): Promise<string> {
+    this.requireIdentity()
+    const key = await this.store.ensureBrowserAccessKey(options.rotate === true)
+    await this.request<unknown>('/api/v1/devices/self/browser-access', {
+      method: 'POST',
+      body: JSON.stringify({ hash: browserAccessDigest(key) }),
+    })
+    return key
+  }
+
+  /** Revoke every browser session opened from this Host and drop its local key. */
+  async revokeBrowserAccess(): Promise<void> {
+    try {
+      await this.request<unknown>('/api/v1/devices/self/browser-access', { method: 'DELETE' })
+    } finally {
+      await this.store.clearBrowserAccessKey()
+    }
+  }
+
   async authorizeWithAccount(identity: HostIdentity, email: string, password: string): Promise<DeviceAuthorization> {
     this.bindIdentity(identity)
     const account = email.trim()
@@ -177,6 +202,7 @@ export class HostServerApi {
       account: login.account,
       authorizationMethod: 'account',
     })
+    await this.store.clearBrowserAccessKey()
     return {
       method: 'account',
       account: login.account,
@@ -206,6 +232,7 @@ export class HostServerApi {
       account: login.account,
       authorizationMethod: 'deepseek',
     })
+    await this.store.clearBrowserAccessKey()
     return {
       method: 'deepseek',
       account: login.account,
@@ -283,6 +310,7 @@ export class HostServerApi {
     this.credentials = await this.saveTokens(identity, validateTokens(tokens), {
       authorizationMethod: 'host_registration_code',
     })
+    await this.store.clearBrowserAccessKey()
     return { method: 'host_registration_code' }
   }
 

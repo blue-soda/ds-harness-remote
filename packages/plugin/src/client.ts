@@ -155,38 +155,26 @@ interface RemoteDevice {
   harnessVersion?: string
 }
 
-interface OAuthQrSession {
-  qrId: string
-  scanUrl: string
-  expiresIn: number
+/**
+ * The Host whose own DSH Web UI this browser is currently displaying.
+ *
+ * The Server stamps the proxied document with these meta tags. Without them
+ * this is an ordinary DSH page and the Remote panel keeps its Host picker.
+ */
+interface RemoteBrowserContext {
+  hostId: string
+  hostName: string
 }
 
-type OAuthProvider = 'wechat' | 'zhihu' | 'github'
-
-/**
- * QR-login providers this build offers, in tab order. Keep in sync with
- * `ENABLED_QR_PROVIDERS` in server-api.ts (server half); this copy stays local
- * so the browser bundle never pulls in the Node-side server client.
- */
-const ENABLED_QR_PROVIDERS: readonly OAuthProvider[] = ['github']
-/**
- * QR sign-in is not offered: this deployment signs in with the DeepSeek account
- * that DSH is already using. The provider machinery stays intact behind this
- * switch so the QR path can be restored without rewriting the effects.
- */
-const QR_LOGIN_ENABLED = false
-type EnabledQrProvider = (typeof ENABLED_QR_PROVIDERS)[number]
-type LoginMethod = OAuthProvider | 'password'
-
-const defaultQrProvider: OAuthProvider = ENABLED_QR_PROVIDERS[0] ?? 'wechat'
-
-/** Whether this build offers the given provider; the panel must not select one it cannot render. */
-function isEnabledQrProvider(provider: OAuthProvider): provider is EnabledQrProvider {
-  return ENABLED_QR_PROVIDERS.includes(provider)
-}
-
-interface OAuthQrPollResult {
-  status: 'pending' | 'expired' | 'complete'
+function remoteBrowserContext(): RemoteBrowserContext | undefined {
+  if (typeof document === 'undefined') return undefined
+  const read = (name: string): string => document
+    .querySelector(`meta[name="${name}"]`)
+    ?.getAttribute('content')
+    ?.trim() ?? ''
+  const hostId = read('dsh-remote-host-id')
+  const hostName = read('dsh-remote-host-name')
+  return hostId === '' || hostName === '' ? undefined : { hostId, hostName }
 }
 
 interface RemoteDirectoryEntry {
@@ -207,6 +195,12 @@ interface RemoteWorkspaceView {
   workspaceId: string
   path: string
   title: string
+}
+
+/** Long-lived browser workspace entry for the account the Host is authorized for. */
+interface RemoteWebLinkView {
+  url: string
+  qrDataUrl: string
 }
 
 /** What `remote.features.probe` answers: the connected Host's own capability set. */
@@ -454,6 +448,18 @@ const en = {
   remoteEntry: 'Remote',
   remoteTitle: 'Open a remote workspace',
   remoteDescription: 'Choose one of your Hosts, then select a working directory. The Harness interface stays on this device.',
+  remoteWebTitle: 'Browser workspace',
+  remoteWebRefresh: 'Retry',
+  remoteWebLoading: 'Creating link…',
+  remoteWebQrAlt: 'QR code for the browser workspace',
+  remoteWebCopy: 'Copy link',
+  remoteWebCopied: 'Copied',
+  remoteWebOpen: 'Open in browser',
+  remoteWebInstallHint: 'Open it on your phone, then install it as an app.',
+  remoteWebRotate: 'Regenerate',
+  remoteWebRotateConfirm: 'Old links stop working.',
+  remoteWebCopyFailed: 'Could not copy the link.',
+  browserWorkspaceConnected: 'Connected to {name} Host',
   chooseHost: 'Host',
   chooseDirectory: 'Working directory',
   selectHostHint: 'Select an online Host to browse its directories.',
@@ -732,6 +738,18 @@ const zh: Record<keyof typeof en, string> = {
   remoteEntry: 'Remote',
   remoteTitle: '打开远端工作区',
   remoteDescription: '选择想要连接主机和工作目录。',
+  remoteWebTitle: '浏览器工作区',
+  remoteWebRefresh: '重试',
+  remoteWebLoading: '正在生成链接…',
+  remoteWebQrAlt: '浏览器工作区二维码',
+  remoteWebCopy: '复制链接',
+  remoteWebCopied: '已复制',
+  remoteWebOpen: '在浏览器中打开',
+  remoteWebInstallHint: '在手机上打开后可安装为应用。',
+  remoteWebRotate: '重新生成',
+  remoteWebRotateConfirm: '旧链接将失效。',
+  remoteWebCopyFailed: '复制链接失败。',
+  browserWorkspaceConnected: '已连接 {name} Host',
   chooseHost: '主机',
   chooseDirectory: '工作目录',
   selectHostHint: '选择一台在线主机以浏览其目录。',
@@ -1224,6 +1242,125 @@ window.__ModuleLoader__.load({
     const inject = [
       'connection', 'slots', 'locale', 'workspaces', 'sessions', 'uiWorkspace',
     ]
+
+    function RemoteWebAccess(props: {
+      control: <T>(endpoint: string, payload?: unknown) => Promise<T>
+      t: Translate
+      portal: PortalRenderer | undefined
+      onClose: () => void
+    }): unknown {
+      const { t, onClose } = props
+      const [link, setLink] = React.useState<RemoteWebLinkView | undefined>(undefined)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState<string | undefined>(undefined)
+      const [copied, setCopied] = React.useState(false)
+      const [confirmRotate, setConfirmRotate] = React.useState(false)
+      const load = React.useCallback(async (rotate = false): Promise<void> => {
+        setBusy(true)
+        setError(undefined)
+        setCopied(false)
+        try {
+          const next = await props.control<RemoteWebLinkView>(
+            'remoteWeb.link',
+            rotate ? { rotate: true } : undefined,
+          )
+          setLink(next)
+        } catch (reason) {
+          if (rotate) setLink(undefined)
+          setError(remoteErrorMessage(reason, t))
+        } finally {
+          setBusy(false)
+          setConfirmRotate(false)
+        }
+      }, [props.control, t])
+      React.useEffect(() => { void load(false) }, [load])
+      React.useEffect(() => {
+        const closeOnEscape = (event: KeyboardEvent): void => {
+          if (event.key !== 'Escape') return
+          event.stopImmediatePropagation()
+          onClose()
+        }
+        document.addEventListener('keydown', closeOnEscape, true)
+        return () => document.removeEventListener('keydown', closeOnEscape, true)
+      }, [onClose])
+      const copy = async (): Promise<void> => {
+        if (link === undefined) return
+        try {
+          await navigator.clipboard.writeText(link.url)
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1_800)
+        } catch {
+          setError(t('remoteWebCopyFailed'))
+        }
+      }
+      const closeOnBackdrop = (event: Event): void => {
+        if (event.target === event.currentTarget) onClose()
+      }
+      const content = link === undefined
+        ? React.createElement('div', { className: 'dshRemoteWebLoading', role: 'status' },
+          busy ? t('remoteWebLoading') : React.createElement('button', {
+            type: 'button',
+            className: 'dshRemoteWebRefresh',
+            onClick: () => void load(false),
+          }, t('remoteWebRefresh')))
+        : React.createElement('div', { className: 'dshRemoteWebBody' },
+          React.createElement('img', { className: 'dshRemoteWebQr', src: link.qrDataUrl, alt: t('remoteWebQrAlt') }),
+          React.createElement('div', { className: 'dshRemoteWebDetails' },
+            React.createElement('code', { className: 'dshRemoteWebUrl' }, link.url),
+            React.createElement('div', { className: 'dshRemoteWebActions' },
+              React.createElement('button', {
+                type: 'button',
+                disabled: busy,
+                onClick: () => void copy(),
+              }, t(copied ? 'remoteWebCopied' : 'remoteWebCopy')),
+              React.createElement('a', {
+                href: link.url,
+                target: '_blank',
+                rel: 'noreferrer',
+              }, t('remoteWebOpen'))),
+            confirmRotate
+              ? React.createElement('div', { className: 'dshRemoteWebConfirm', role: 'alert' },
+                React.createElement('span', null, t('remoteWebRotateConfirm')),
+                React.createElement('button', {
+                  type: 'button',
+                  disabled: busy,
+                  onClick: () => setConfirmRotate(false),
+                }, t('cancel')),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'isDanger',
+                  disabled: busy,
+                  onClick: () => void load(true),
+                }, t('remoteWebRotate')))
+              : React.createElement('button', {
+                type: 'button',
+                className: 'dshRemoteWebRotate',
+                disabled: busy,
+                onClick: () => setConfirmRotate(true),
+              }, t('remoteWebRotate')),
+            React.createElement('p', null, t('remoteWebInstallHint'))))
+      return renderBodyPortal(props.portal, React.createElement('div', {
+        className: 'dshRemoteWebBackdrop',
+        role: 'presentation',
+        onMouseDown: closeOnBackdrop,
+      }, React.createElement('section', {
+        className: 'dshRemoteWebDialog',
+        role: 'dialog',
+        'aria-modal': true,
+        'aria-label': t('remoteWebTitle'),
+      },
+        React.createElement('header', { className: 'dshRemoteWebDialogHeader' },
+          React.createElement('strong', null, t('remoteWebTitle')),
+          React.createElement('button', {
+            type: 'button',
+            className: 'dshRemoteWebClose',
+            'aria-label': t('close'),
+            title: t('close'),
+            onClick: onClose,
+          }, '×')),
+        error === undefined ? null : React.createElement('p', { className: 'dshRemoteError', role: 'alert' }, error),
+        content)))
+    }
 
     function RemoteProgressView(props: {
       progress: RemoteConnectionProgress | undefined
@@ -1808,11 +1945,12 @@ window.__ModuleLoader__.load({
       wide: boolean
       control: <T>(endpoint: string, payload?: unknown) => Promise<T>
       statusFeed: StatusFeed<RemoteStatus>
-      preferredQrProvider: EnabledQrProvider
       t: Translate
     }): unknown {
       const { t } = props
       const [open, setOpen] = React.useState(false)
+      const browserHost = React.useMemo(() => remoteBrowserContext(), [])
+      const [webOpen, setWebOpen] = React.useState(false)
       const [status, setStatus] = React.useState<RemoteStatus | undefined>(undefined)
       const [devices, setDevices] = React.useState<RemoteDevice[]>([])
       const [selectedHost, setSelectedHost] = React.useState<RemoteDevice | undefined>(undefined)
@@ -1874,14 +2012,8 @@ window.__ModuleLoader__.load({
        * the user a link to click instead of a silent no-op.
        */
       const [pendingAuthorizeUrl, setPendingAuthorizeUrl] = React.useState<string | undefined>(undefined)
-      const [loginMethod] = React.useState<LoginMethod>(
-        isEnabledQrProvider(props.preferredQrProvider) ? props.preferredQrProvider : defaultQrProvider,
-      )
-      const [qrSession, setQrSession] = React.useState<OAuthQrSession | undefined>(undefined)
-      const [qrExpired, setQrExpired] = React.useState(false)
       const [progress, setProgress] = React.useState<RemoteConnectionProgress | undefined>(undefined)
       const progressRun = React.useRef(0)
-      const qrFlowRun = React.useRef(0)
       const [notice, setNotice] = React.useState<string | undefined>(undefined)
       /**
        * Whether the sign-out confirmation is on screen.
@@ -1966,84 +2098,8 @@ window.__ModuleLoader__.load({
         }
       }, [status?.mode])
 
-      const startQrLogin = async (provider: OAuthProvider): Promise<void> => {
-        const run = ++qrFlowRun.current
-        setBusy(true)
-        setError(undefined)
-        setQrExpired(false)
-        try {
-          const session = await props.control<OAuthQrSession>('client.account.qr.start', { provider })
-          if (run !== qrFlowRun.current) return
-          setQrSession(session)
-        } catch (reason) {
-          if (run === qrFlowRun.current) setError(messageOf(reason))
-        } finally {
-          if (run === qrFlowRun.current) setBusy(false)
-        }
-      }
-
-      React.useEffect(() => {
-        if (!QR_LOGIN_ENABLED || !open || !needsAuthorization || loginMethod === 'password' || qrSession !== undefined || qrExpired) return
-        void startQrLogin(loginMethod)
-      }, [open, needsAuthorization, loginMethod, qrSession, qrExpired])
-
-      React.useEffect(() => {
-        if (!QR_LOGIN_ENABLED || !open || loginMethod === 'password' || qrSession === undefined) return
-        let active = true
-        let polling = false
-        let settled = false
-        const run = qrFlowRun.current
-        let timer: number | undefined
-        const poll = (): void => {
-          if (polling || settled) return
-          polling = true
-          void props.control<OAuthQrPollResult>('client.account.qr.poll', { qrId: qrSession.qrId }).then(async result => {
-            if (!active || settled || run !== qrFlowRun.current) return
-            if (result.status === 'complete') {
-              settled = true
-              if (timer !== undefined) window.clearInterval(timer)
-              setBusy(true)
-              setError(undefined)
-              setQrExpired(false)
-              setNeedsAuthorization(false)
-              try {
-                const [nextDevices, nextStatus] = await Promise.all([
-                  props.control<RemoteDevice[]>('devices'),
-                  props.control<RemoteStatus>('status'),
-                ])
-                if (active && run === qrFlowRun.current) {
-                  setDevices(nextDevices)
-                  setStatus(nextStatus)
-                }
-              } catch (reason) {
-                if (active && run === qrFlowRun.current) setError(messageOf(reason))
-              } finally {
-                if (run === qrFlowRun.current) {
-                  setQrSession(undefined)
-                  setBusy(false)
-                }
-              }
-            } else if (result.status === 'expired') {
-              settled = true
-              if (timer !== undefined) window.clearInterval(timer)
-              setQrExpired(true)
-              setQrSession(undefined)
-            }
-          }).catch(reason => {
-            if (active && !settled && run === qrFlowRun.current) setError(messageOf(reason))
-          }).finally(() => {
-            polling = false
-          })
-        }
-        poll()
-        timer = window.setInterval(poll, 1_500)
-        return () => {
-          active = false
-          if (timer !== undefined) window.clearInterval(timer)
-        }
-      }, [open, loginMethod, qrSession])
-
       const selectHost = async (host: RemoteDevice): Promise<void> => {
+        if (browserHost !== undefined) return
         setBusy(true)
         setError(undefined)
         setConnectingHost(host)
@@ -2192,6 +2248,16 @@ window.__ModuleLoader__.load({
         try {
           const nextStatus = await props.control<RemoteStatus>('status')
           setStatus(nextStatus)
+          if (browserHost !== undefined) {
+            // This page is already the selected Host's own DSH Web UI. The
+            // Remote card reports that connection and never offers another
+            // Host in this context.
+            setDevices([])
+            setNeedsAuthorization(false)
+            setAuthorizationResolved(true)
+            setSelectedHost(undefined)
+            return
+          }
           if (!nextStatus.available) {
             setDevices([])
             setNeedsAuthorization(false)
@@ -2497,8 +2563,6 @@ window.__ModuleLoader__.load({
           await props.control('settings.logout')
           setDevices([])
           setNeedsAuthorization(true)
-          setQrSession(undefined)
-          setQrExpired(false)
           setStatus(await props.control<RemoteStatus>('status'))
         } catch (reason) {
           setError(remoteErrorMessage(reason, t))
@@ -2551,16 +2615,25 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const remoteLabel = status?.mode === 'remote'
-        ? t('activeRemote', { name: status.target?.name ?? t('host') })
-        : t('remoteEntry')
-      const visibleWorkspaces = showAllWorkspaces ? workspaces : workspaces.slice(0, 3)
-      const visibleCodexWorkspaces = showAllCodexWorkspaces ? codexWorkspaces : codexWorkspaces.slice(0, 3)
+      const remoteLabel = browserHost !== undefined
+        ? t('browserWorkspaceConnected', { name: browserHost.hostName })
+        : status?.mode === 'remote'
+          ? t('activeRemote', { name: status.target?.name ?? t('host') })
+          : t('remoteEntry')
+      const remoteEntryInteractive = status?.mode !== 'remote' || browserHost !== undefined
+      const remotePageTitle = browserHost !== undefined
+        ? t('browserWorkspaceConnected', { name: browserHost.hostName })
+        : selectedHost?.name ?? t('remoteTitle')
       const selectedHostDetails = selectedHost === undefined ? undefined : [
         formatPlatform(selectedHost.platform),
         selectedHost.harnessVersion === undefined ? undefined : t('harnessVersion', { version: selectedHost.harnessVersion }),
         selectedHost.clientVersion === undefined ? undefined : t('pluginVersion', { version: selectedHost.clientVersion }),
       ].filter(Boolean).join(' · ')
+      const remotePageDescription = browserHost !== undefined
+        ? undefined
+        : selectedHostDetails ?? t('remoteDescription')
+      const visibleWorkspaces = showAllWorkspaces ? workspaces : workspaces.slice(0, 3)
+      const visibleCodexWorkspaces = showAllCodexWorkspaces ? codexWorkspaces : codexWorkspaces.slice(0, 3)
       const connectedClients = status?.host?.connectedClients ?? []
       const connectedCount = connectedClients.length
       const connectedCountLabel = t('connectedClientCount', { count: connectedCount })
@@ -2613,8 +2686,8 @@ window.__ModuleLoader__.load({
 
       return React.createElement(React.Fragment, null,
         React.createElement('div', { className: `dshRemoteSidebarEntry${status?.mode === 'remote' ? ' isActive' : ''}${props.wide ? ' isWide' : ' isRail'}` },
-        React.createElement(status?.mode === 'remote' ? 'div' : 'button', {
-          ...(status?.mode === 'remote' ? {} : { type: 'button', onClick: () => void show() }),
+        React.createElement(remoteEntryInteractive ? 'button' : 'div', {
+          ...(remoteEntryInteractive ? { type: 'button', onClick: () => void show() } : {}),
           className: 'dshRemoteModeButton',
           title: remoteLabel,
           'aria-label': remoteLabel,
@@ -2644,7 +2717,7 @@ window.__ModuleLoader__.load({
           role: 'presentation',
           onMouseDown: (event: MouseEvent) => { if (event.target === event.currentTarget) setOpen(false) },
         }, React.createElement('section', {
-          className: `dshRemotePage${selectedHost === undefined ? '' : ' hasSelectedHost'}`,
+          className: `dshRemotePage${selectedHost === undefined ? '' : ' hasSelectedHost'}${browserHost === undefined ? '' : ' isBrowserWorkspace'}`,
           role: 'dialog',
           'aria-modal': true,
           'aria-label': selectedHost?.name ?? t('remoteTitle'),
@@ -2652,9 +2725,29 @@ window.__ModuleLoader__.load({
           React.createElement('header', { className: 'dshRemotePageHeader' },
               React.createElement('div', { className: 'dshRemotePageIntro' },
               React.createElement('div', { className: 'dshRemotePageTitleRow' },
-                React.createElement('strong', null, selectedHost?.name ?? t('remoteTitle'))),
-              React.createElement('p', null, selectedHostDetails ?? t('remoteDescription'))),
+              React.createElement('strong', null, remotePageTitle)),
+              remotePageDescription === undefined ? null : React.createElement('p', null, remotePageDescription)),
             React.createElement('div', { className: 'dshRemotePageActions' },
+              browserHost === undefined && selectedHost === undefined && !needsAuthorization && status?.host?.authorized === true
+                ? React.createElement('button', {
+                  type: 'button',
+                  className: 'dshRemoteBrowserButton',
+                  disabled: busy,
+                  title: t('remoteWebTitle'),
+                  onClick: () => setWebOpen(true),
+                }, React.createElement('svg', {
+                  viewBox: '0 0 16 16',
+                  'aria-hidden': true,
+                  focusable: false,
+                }, React.createElement('path', {
+                  d: 'M6.2 9.8 9.8 6.2M5.3 7.2 4 8.5a2.5 2.5 0 0 0 3.5 3.5l1.3-1.3M10.7 8.8 12 7.5A2.5 2.5 0 0 0 8.5 4L7.2 5.3',
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.3,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                })), t('remoteWebTitle'))
+                : null,
               selectedHost === undefined ? null : React.createElement('button', {
                 type: 'button',
                 className: 'dshRemotePageBack',
@@ -2672,6 +2765,12 @@ window.__ModuleLoader__.load({
               }, t('refreshRemoteShort')),
               React.createElement('button', { type: 'button', className: 'dshRemotePageClose', onClick: () => setOpen(false), 'aria-label': t('close') }, '×'))),
           React.createElement('main', { className: 'dshRemotePageBody' },
+            browserHost === undefined ? null : React.createElement('section', {
+              className: 'dshRemoteBrowserHost',
+              role: 'status',
+            },
+              React.createElement('span', { className: 'dshRemoteBrowserHostDot', 'aria-hidden': true }),
+              React.createElement('strong', null, t('browserWorkspaceConnected', { name: browserHost.hostName }))),
             status?.mode === 'remote' || status?.reconnecting !== undefined ? React.createElement('button', {
               type: 'button',
               className: 'dshRemoteLocalLink',
@@ -2917,7 +3016,15 @@ window.__ModuleLoader__.load({
                         onClick: () => void openWorkspace(),
                       }, t(busy ? 'openingWorkspace' : addingWorkspace ? 'confirmAddWorkspace' : 'openWorkspace')))))),
             notice === undefined ? null : React.createElement('p', { className: 'dshRemoteNotice', role: 'status' }, notice),
-            error === undefined || error === codexNotice ? null : React.createElement('p', { className: 'dshRemoteError', role: 'alert' }, error))))))
+            error === undefined || error === codexNotice ? null : React.createElement('p', { className: 'dshRemoteError', role: 'alert' }, error),
+            webOpen && open
+              ? React.createElement(RemoteWebAccess, {
+                control: props.control,
+                t,
+                portal,
+                onClose: () => setWebOpen(false),
+              })
+              : null)))))
     }
 
 
@@ -3442,6 +3549,8 @@ function CodexConnectionDetails(props: {
         '.dshRemoteConnection{border-top:1px solid var(--dsw-alias-border-l2);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}.dshRemoteConnectionSummary{min-width:0;display:flex;flex-direction:column;gap:4px}.dshRemoteConnectionSummary>span{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.5}.dshRemoteConnectionSummary strong{display:flex;align-items:center;gap:7px;color:var(--dsw-alias-label-primary);font-size:14px;font-weight:500;line-height:1.5}.dshRemoteConnectionSummary p,.dshRemoteConnectionIssue{color:var(--dsw-alias-label-tertiary);margin:0;font-size:12px;line-height:1.5}.dshRemoteConnectionDot{width:8px;height:8px;flex:0 0 auto;border-radius:999px;background:var(--dsw-alias-label-tertiary)}.dshRemoteConnectionDot.isOnline{background:var(--dsw-alias-state-success-primary)}.dshRemoteConnectionDot.isReconnecting{background:var(--dsw-alias-state-warn-primary)}.dshRemoteConnectionDot.isOffline{background:var(--dsw-alias-state-error-primary)}.dshRemoteConnectionIssue{color:var(--dsw-alias-state-error-primary);padding:0 0 12px}.dshRemoteReconnect{appearance:none;flex:0 0 auto;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);min-height:34px;padding:5px 14px;font-size:13px;line-height:1.5}.dshRemoteReconnect:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteReconnect:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}.dshRemoteReconnect:disabled{opacity:.4;cursor:default}',
         '.dshRemoteSettingsFooter{border-top:1px solid var(--dsw-alias-border-l2);display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 0 4px}.dshRemoteSettingsFooter .dshRemoteError,.dshRemoteNotice{min-width:0;flex:1;margin:0;font-size:12px;line-height:1.5}.dshRemoteNotice{color:var(--dsw-alias-label-tertiary)}.dshRemoteDiscard,.dshRemoteSave{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5}.dshRemoteDiscard{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);background:transparent}.dshRemoteDiscard:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed)}.dshRemoteSave{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-3)}.dshRemoteDiscard:disabled,.dshRemoteSave:disabled{opacity:.4;cursor:default}.dshRemoteDiscard:focus-visible,.dshRemoteSave:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
         '@media(max-width:620px){.dshRemotePluginCardStatus{display:none}.dshRemoteSettingsTop{gap:10px}.dshRemoteConnection{align-items:flex-start}.dshRemoteReconnect{min-height:40px}}',
+        '.dshRemoteWebBackdrop{position:fixed;inset:0;z-index:1100;display:grid;place-items:center;padding:20px;background:var(--dsw-alias-bg-mask-3)}.dshRemoteWebDialog{box-sizing:border-box;width:min(560px,100%);max-height:calc(100vh - 40px);overflow:auto;display:flex;flex-direction:column;gap:16px;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-shadow-lv2)}.dshRemoteWebDialogHeader{display:flex;align-items:center;justify-content:space-between;gap:16px}.dshRemoteWebDialogHeader>strong{font-size:15px}.dshRemoteWebClose{width:34px;height:34px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:22px;line-height:1;cursor:pointer}.dshRemoteWebClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.dshRemoteWebClose:focus-visible,.dshRemoteWebDialog button:focus-visible,.dshRemoteWebDialog a:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.dshRemoteWebLoading{min-height:180px;display:flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary);font-size:13px}.dshRemoteWebRefresh,.dshRemoteWebRotate{box-sizing:border-box;width:116px;height:36px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);padding:0 12px;font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer}.dshRemoteWebRefresh:hover:not(:disabled),.dshRemoteWebRotate:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteWebRefresh:disabled,.dshRemoteWebRotate:disabled{opacity:.5;cursor:default}.dshRemoteWebBody{display:flex;align-items:flex-start;gap:18px;min-width:0}.dshRemoteWebQr{box-sizing:border-box;width:176px;height:176px;flex:0 0 auto;padding:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:#fff;object-fit:contain}.dshRemoteWebDetails{min-width:0;flex:1;display:flex;flex-direction:column;align-items:flex-start;gap:10px}.dshRemoteWebUrl{display:block;width:100%;min-width:0;max-height:96px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px;line-height:1.5;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:9px}.dshRemoteWebActions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.dshRemoteWebActions>button,.dshRemoteWebActions>a{box-sizing:border-box;width:116px;height:36px;flex:0 0 116px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);padding:0 12px;font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;text-decoration:none;cursor:pointer}.dshRemoteWebActions>button:hover:not(:disabled),.dshRemoteWebActions>a:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteWebActions>button:disabled{opacity:.5;cursor:default}.dshRemoteWebDetails>p{margin:0;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1.5}.dshRemoteWebConfirm{display:flex;align-items:center;flex-wrap:wrap;gap:8px;width:100%;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:1.4}.dshRemoteWebConfirm>span{flex:1 1 100%;color:var(--dsw-alias-state-warn-label)}.dshRemoteWebConfirm>button{box-sizing:border-box;width:116px;height:36px;flex:0 0 116px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);padding:0 12px;font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer}.dshRemoteWebConfirm>button:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteWebConfirm>button.isDanger{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}.dshRemoteWebConfirm>button:disabled{opacity:.5;cursor:default}.dshRemotePageActions>.dshRemoteBrowserButton{height:34px;min-height:34px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:1}.dshRemoteBrowserButton>svg{width:15px;height:15px;flex:0 0 auto}.dshRemotePageActions>.dshRemoteBrowserButton:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-label-dimmed)}.dshRemoteBrowserHost{display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2);font-size:13px}.dshRemoteBrowserHostDot{width:7px;height:7px;flex:0 0 auto;border-radius:50%;background:var(--dsw-alias-state-success-primary)}.dshRemotePage.isBrowserWorkspace .dshRemoteEnable,.dshRemotePage.isBrowserWorkspace .dshRemoteHosts,.dshRemotePage.isBrowserWorkspace .dshRemoteAccountFooter,.dshRemotePage.isBrowserWorkspace .dshRemoteProgress,.dshRemotePage.isBrowserWorkspace .dshRemoteLocalLink,.dshRemotePage.isBrowserWorkspace .dshRemoteHint{display:none}@media(max-width:560px){.dshRemoteWebBody{flex-direction:column;align-items:stretch}.dshRemoteWebQr{width:160px;height:160px;align-self:center}.dshRemoteWebDetails{align-items:flex-start}}',
+
       ].join('')
       document.head.append(style)
       return () => style.remove()
@@ -3689,7 +3798,6 @@ function CodexConnectionDetails(props: {
         inject: () => ({
           control,
           statusFeed,
-          preferredQrProvider: defaultQrProvider,
         }),
       }, RemoteWorkspaceAction))
       // The plugin manager looks up third-party configuration by the installed package name.

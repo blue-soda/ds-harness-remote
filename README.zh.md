@@ -11,7 +11,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/blue-soda/ds-harness-remote/releases">Releases</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/liguobao/ds-harness-remote/issues/20">iOS</a>
+  <a href="#browser-workspace-pwa">浏览器 PWA</a>
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@
 
 Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插件管理器使用这个固定版本：
 
-`@blue-soda/dsh-remote@0.6.2`
+`@blue-soda/dsh-remote@0.6.3`
 
 ## 主要特性
 
@@ -52,10 +52,12 @@ Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插�
 - 支持 DeepSeek Harness 桌面版，并可使用固定版本的 Remote 插件
 - 打开同一账号下另一台已授权电脑上的 Workspace
 - 复用 Harness 原生界面，不另外维护一套桌面会话 UI
+- 从 Host 插件的长期链接或二维码打开账号级**浏览器工作区**，安装为 PWA 后在账号下的任意 Host 之间切换，且不向浏览器暴露 DeepSeek token
 - 可将纯终端 [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile 作为 Host，并通过 GitHub 二维码授权
 - Harness 主机无需开放公网监听端口。你可以从任意可上网的地方，通过双向端到端加密链路安全连接
 - 通过 Harness 原生侧栏提供工作区文件、只读预览、终端和已授权本机开发服务预览
-- 0.6.2 适配 DSH `0.3.0-rc.5` 的插件管理器、会话事件和工作区文件接口。
+- 0.6.3 增加账号级浏览器工作区/PWA，并移除 Android 客户端；继续支持 DSH `0.4.0-rc.2` 的插件管理器、会话事件、工作区文件与工作区环境接口，并保留对 `0.3.0-rc.5` 的支持。
+- 0.6.2 适配 DSH `0.4.0-rc.2`，并包含 [CHANGELOG](CHANGELOG.md) 中记录的插件管理器、工作区文件、状态流和账号修复。
 - 0.6.1 将过期的 Remote 凭据视为未授权，长期离线的设备会通过已登录的 DSH 会话重新授权，而不是一直停在“正在登录…”。
 - 0.6.0 将原生工作区文件读取限制在工作区内，并修复移动端 Remote 弹窗和回退后残留的退出按钮。
 
@@ -65,7 +67,7 @@ Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插�
 
 Remote 已支持 DeepSeek Harness 桌面版。通过下面的命令行安装方式使用这个固定版本：
 
-`@blue-soda/dsh-remote@0.6.2`
+`@blue-soda/dsh-remote@0.6.3`
 
 ### dsh-TUI Host
 
@@ -77,7 +79,7 @@ Remote 已支持 DeepSeek Harness 桌面版。通过下面的命令行安装方�
 通过 DSH 插件管理命令，将确切版本加入 `web` profile：
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.3
 ```
 
 `-w` 表示加到 profile 自身的 workspace root；pnpm 低于 11 时不加会直接报
@@ -87,13 +89,17 @@ dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.2
 
 不要直接用 npm 安装这个包。只有 `dsh plugin` 会更新指定 profile，并加入插件的 bundle 配置层。
 
-### Android 客户端
+<a id="browser-workspace-pwa"></a>
 
-本仓库的安卓版应用来自上游 Remote 仓库。我们维护自己的构建：
-[**blue-soda/deepseek-harness-android-app**](https://github.com/blue-soda/deepseek-harness-android-app/tree/master)
-—— 一个可在安卓本地运行 DSH、并自带 Remote 插件的 APK。
+### 浏览器工作区（PWA）
 
-点击输入栏 `+` 旁的「快捷提示词」打开已保存的提示词列表，点击条目即可发送，并可在同一面板编辑提示词。文件、终端和轨迹仍位于 `+` →「工具访问」。
+Host 的 Remote 面板把**浏览器工作区**链接和二维码收在一个紧凑按钮之后。链接对应 Host 已授权的账号，而不是某一台 Host。Host 在本地生成 256 位密钥，只把它的 SHA-256 摘要注册到 Server；DeepSeek token 本身不会进入浏览器。随后 Server 会列出该账号下的全部 Host。
+
+使用浏览器的“安装应用”或“添加到主屏幕”。安装后的 PWA 以 `/app/remote/` 为入口，显示 Host 选择页，并通过端到端加密的 Relay 加载所选 Host 自己的 DeepSeek Harness 前端。一个 PWA 可在同一账号下的 Host 之间切换。链接签发的浏览器会话有效期为 30 天，并能在 Server 重启后保留。
+
+链接长期有效：再次打开同一个链接会刷新浏览器会话。Server 不提供网页登录页，浏览器只能通过这样的 Host 链接进入。在插件里点击“重新生成”会轮换 Host 密钥，并吊销旧链接打开的全部浏览器会话；在 `/app/remote/` 删除 Host 也会断开它并吊销其会话。Host 必须已授权到 Server 并保持在线，才能生成链接和提供工作区。手机安装要求 Server 通过 HTTPS 访问，这样浏览器才能注册 Service Worker 并显示安装入口。
+
+本仓库不再构建或分发 Android APK。Android 和其他移动端使用这个浏览器 PWA。
 
 ### 自动安装（后台服务）
 
@@ -118,14 +124,14 @@ Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/blue-soda/d
 1. 从 Harness 侧边栏打开 **Remote** 入口。
 2. 在 Remote 卡片里**用 DeepSeek 账号登录**：本 fork 的插件只提供这一种登录方式，GitHub/知乎扫码与账号密码入口已从模态框移除（服务端实现仍保留）。
 3. Host 启动后默认允许控制当前机器，远程终端也默认开启；需要时可在详细 Remote 设置中关闭远程终端。
-4. 在另一台设备上打开 DeepSeek Harness 桌面版或 Android 客户端，并登录同一账号。
-5. 选择在线 Host，再选择已有 Workspace 或浏览远端目录后打开。
+4. 打开 Host 的 Remote 面板，扫描**浏览器工作区**二维码或打开链接；需要主屏幕入口时按提示安装。现有 DSH Desktop 和 VS Code Remote 客户端仍然可用。
+5. 在浏览器工作区中选择在线 Host，再选择 Workspace；所选 Host 自己的 DeepSeek Harness 界面会通过加密 Relay 加载。
 
-插件内置的默认 Server 是 `https://sakakibara.ink:8443`；要自建多账号 Server 见[自部署 Server](apps/server/README.zh.md)，其 Web 页面提供登录与设备状态。
+插件内置的默认 Server 是 `https://sakakibara.ink:8443`；要自建多账号 Server 见[自部署 Server](apps/server/README.zh.md)，其 Web 页面列出浏览器工作区中的 Host 及其状态。
 
 ## 自部署 Server
 
-[`apps/server`](apps/server/README.zh.md) 是可独立运行的单进程 Relay Server，**支持多账号**：设备与令牌按账号命名空间隔离，跨账号互不可见。`DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` 配置的是**启动种子账号**，其余账号在重启后保留；**建号默认关闭** —— 需要时用 `DSH_SERVER_REGISTRATION_CODE` 开启注册码注册，或用 `DSH_SERVER_DEEPSEEK_LOGIN=on` 以 DeepSeek 平台账号登录、`DSH_SERVER_OAUTH_PROVIDER=github|wechat` 扫码登录（`DSH_SERVER_PASSWORD_LOGIN=off` 可关闭密码登录）。Web 页面目前只有登录与设备状态。Host 与客户端填写同一 Server 地址并登录同一账号，设备凭据在重启后保留 —— 它只做 Relay，不提供 Remote Web 会话界面、Admin 或 WebRTC/TURN；完整配置与部署见 [`apps/server/README.zh.md`](apps/server/README.zh.md)。
+[`apps/server`](apps/server/README.zh.md) 是可独立运行的单进程 Relay Server，**支持多账号**：设备与令牌按账号命名空间隔离，跨账号互不可见。`DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` 配置的是**启动种子账号**，其余账号在重启后保留。Server 不提供人工网页登录：Host 用 DSH 当前使用的 DeepSeek 账号授权（`DSH_SERVER_DEEPSEEK_LOGIN=on`），浏览器只能通过 Host 生成的长期浏览器工作区链接进入（`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS=true` 允许首次出现的 DeepSeek 身份创建 Server 账号）。Server 的 `/app/remote/` 页面提供账号级浏览器工作区 Host 选择页和可安装 PWA。Host 在本地保存 256 位密钥，只向 Server 注册其 SHA-256 摘要；链接和二维码把密钥放在 URL 片段中。Server 识别该链接、保留 30 天浏览器会话，并允许 Host 轮换密钥或由账号删除 Host 来吊销访问。Host 与客户端填写同一 Server 地址并使用同一账号，设备凭据在重启后保留。Server 仍然只做 Relay，不包含上游的自定义 Remote Web UI、Admin 或 WebRTC/TURN；浏览器工作区通过 Relay 使用各 Host 自己的 DSH Web UI。完整配置与部署见 [`apps/server/README.zh.md`](apps/server/README.zh.md)。
 
 ## 界面截图
 
@@ -148,16 +154,20 @@ Workspace 会在 Harness 原生界面中打开，顶部显示当前 Host 和加�
 ## 工作方式
 
 ```text
-DSH Desktop / Remote Web / Android
+DSH Desktop / VS Code 客户端
   ↔ 已认证的端到端加密通道
 Host 上的 Remote 插件
   ↔ 支持的 Harness 能力或可选 Codex 工作区支持
 Harness 会话/Workspace 或 Codex 项目
+
+浏览器工作区（PWA，/app/remote/）
+  ↔ Server Remote Web 桥接
+    ↔ Host 上的 Remote 插件
+      ↔ Host 自己的 DSH Web UI
 ```
 
 Harness 主机无需开放公网监听端口。只要能够访问互联网，就可以从任意地方连接，
-Remote 通过双向端到端加密链路通信。它将客户端切换到所选 Host 的 Harness 原生 API，
-因此原有 Workspace、工具和权限流程都保留在该电脑上。Host 当前注册的全部设置分区也可以
+Remote 通过双向端到端加密链路通信。插件客户端切换到所选 Host 的 Harness 原生 API；浏览器工作区则代理该 Host 自己的 DSH Web UI。两种方式下，原有 Workspace、工具和权限流程都保留在该电脑上。Host 当前注册的全部设置分区也可以
 通过 Harness 官方设置 API 在远端配置。凭据值仍然只写，Host 本地的文档打开操作不会暴露到远端。
 
 ## 断线恢复、开关，以及什么不会被挪动
@@ -183,9 +193,7 @@ Remote 通过双向端到端加密链路通信。它将客户端切换到所选 
 
 ## 实验性 Codex 工作区
 
-Remote 也可以显示已授权 Host 上的 Codex 项目。你从原来的 Workspace 选择器进入，继续在现有
-Harness 或 Android 界面里使用 Codex，不需要学习另一个 Codex 页面。Desktop 选择器和 Android
-工作区页面也可以把 Host 上的目录新增到 Codex 项目目录，不会导入 Harness 存储。
+Remote 也可以显示已授权 Host 上的 Codex 项目。你从原来的 Workspace 选择器进入，继续在现有 Harness 界面（Desktop、VS Code 或浏览器工作区中的 Host DSH UI）里使用 Codex，不需要学习另一个 Codex 页面。Desktop 选择器和 Host 的 DSH 工作区选择页也可以把 Host 上的目录新增到 Codex 项目目录，不会导入 Harness 存储。
 
 Codex Remote 是面向自有设备的便捷入口。它支持文本 Prompt、可用客户端上的图片 Prompt、模型与
 权限控制、停止和审批。它仍以实验功能发布；兼容性工作会继续，而 Codex 会话的丧失恢复与 Harness 会话

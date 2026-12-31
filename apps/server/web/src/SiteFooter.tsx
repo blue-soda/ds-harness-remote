@@ -1,16 +1,22 @@
-import { AppleOutlined, HistoryOutlined, LinkOutlined, MobileOutlined } from '@ant-design/icons'
-
-const IOS_BETA_URL = 'https://github.com/liguobao/ds-harness-remote/issues/20'
+const REPOSITORY = 'https://github.com/blue-soda/ds-harness-remote'
 
 export function SiteFooter() {
-  return <footer className="site-footer app-footer">
-    <span>© DSH Remote</span>
-    <div className="site-footer-links">
-      <a href="/" className="site-footer-link" aria-label="返回首页"><LinkOutlined aria-hidden="true" /><span>返回首页</span></a>
-      <a href="/changelog" className="site-footer-link" aria-label="更新日志"><HistoryOutlined aria-hidden="true" /><span>更新日志</span></a>
-      <a href="/download" className="site-footer-link" aria-label="移动端"><MobileOutlined aria-hidden="true" /><span>移动端</span></a>
-      <a href={IOS_BETA_URL} target="_blank" rel="noreferrer" className="site-footer-link" aria-label="iOS 内测"><AppleOutlined aria-hidden="true" /><span>iOS 内测</span></a>
+  return <footer className="site-footer">
+    <div className="site-footer-inner">
+      <div className="site-footer-intro">
+        <a className="site-footer-brand" href="/" aria-label="DSH Remote 首页">
+          <span>DSH</span><span>Remote</span>
+        </a>
+        <p>在手机或另一台电脑上，继续 DeepSeek Harness 里的工作。</p>
+      </div>
+      <nav className="site-footer-links" aria-label="页脚">
+        <a href={REPOSITORY} target="_blank" rel="noreferrer">GitHub</a>
+        <span>MIT License</span>
+      </nav>
     </div>
-    <a className="site-footer-credit" href="https://www.zhihu.com/people/codelover" target="_blank" rel="noreferrer">Power By 知乎@李国宝</a>
+    <div className="site-footer-base">
+      <span>DeepSeek Harness Remote</span>
+      <span>端到端加密 · 浏览器工作区</span>
+    </div>
   </footer>
 }
