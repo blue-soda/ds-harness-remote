@@ -13638,7 +13638,7 @@ function normalizeServerUrl(value) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.6.3";
+var PLUGIN_VERSION = "0.6.4";
 
 // src/server-api.ts
 var ENABLED_QR_PROVIDERS = ["github"];

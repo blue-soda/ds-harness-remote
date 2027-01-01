@@ -37,11 +37,11 @@ unzip -t "$out/dsh-remote-browser-v$version.zip"
 
 ## 手动触发发布
 
-先审阅并提交源码、两份预构建文件、锁文件与发布说明。检查远程仓库、待发布提交和版本号，确认 npm 的可信发布配置、GitHub Packages 写入权限以及目标版本可用。以下命令**触发公开发布**，示例采用 v0.6.3。
+先审阅并提交源码、两份预构建文件、锁文件与发布说明。检查远程仓库、待发布提交和版本号，确认 npm 的可信发布配置、GitHub Packages 写入权限以及目标版本可用。以下命令**触发公开发布**，示例采用 v0.6.4。
 
 ```bash
-git tag -a v0.6.3 -m 'Remote 0.6.3'
-git push origin refs/tags/v0.6.3
+git tag -a v0.6.4 -m 'Remote 0.6.4'
+git push origin refs/tags/v0.6.4
 ```
 
 [Release 工作流](../.github/workflows/release.yml) 在标签对应的提交上重新构建。它将插件 tgz 发布到 npm，以仓库所有者的小写 scope 发布 GitHub Packages，并创建 GitHub Release，附上插件、浏览器扩展和校验和。Android 客户端已于 0.6.3 移除，发布工作流不再构建 APK。

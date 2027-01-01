@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.4 - 2027-01-01
+
+- Harden browser-workspace transport: raise the Server and Host WebSocket frame limit from 2 MiB to 32 MiB, give the Host Remote Web socket a 64 MiB / 65536-message backlog with 1 MiB read batches and a 10-minute idle timeout, and log WebSocket close causes under `remote-web.ws.closed`. The 1 MiB read batch keeps each Host RPC response under the 4 MiB secure-channel limit and prevents `RESPONSE_TOO_LARGE` reconnect loops.
+- Speed up the first browser-workspace load by forwarding `Accept-Encoding` for static DSH asset paths and letting the Host compress the large DSH client bundles with gzip; immutable HTTP caching keeps later opens from downloading them again.
+- Improve the installed PWA: show a Host-link form when its separate storage has no session, allow public PWA document navigations carrying `Sec-Fetch-Site: cross-site` while keeping cross-site APIs and key redemption forbidden, and use the unary Remote status RPC behind the proxy.
+- Align PWA icons with the current DSH artwork: use transparent full-bleed icons for desktop and Android (`?v=20261231-6`) and remove the `maskable` entry so Android/Edge does not paint transparent areas black or crop the artwork.
+- Retain DSH 0.4.0-rc.2 compatibility from 0.6.3. The full two-instance compatibility smoke was not re-run for this patch; production browser-workspace/PWA checks, the plugin build and the full unit suite (917 passed / 3 skipped) passed.
+- Bump the plugin and npm package version to 0.6.4.
+
 ## 0.6.3 - 2026-12-31
 
 - Add the account-level **browser workspace** PWA at `/app/remote/`, including a Host manager, installable manifest, pass-through service worker and per-Host DSH Web proxy. A Host authorized to an account generates a 256-bit workspace key locally, registers only its SHA-256 digest with the Server, and exposes a long-lived link and QR code in the URL fragment. Opening the link creates a 30-day HttpOnly session; the link can be reopened without asking the Host for a new one.

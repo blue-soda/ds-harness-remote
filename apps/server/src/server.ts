@@ -317,17 +317,15 @@ export function createRemoteServer(config: Config) {
       // install while the Server login is still outstanding. A worker script
       // must not inherit the Server API's restrictive CSP.
       res.removeHeader('Content-Security-Policy')
-      const isManifest = path === REMOTE_WEB_MANIFEST_PATH
-      const body = isManifest
-        ? remoteWebManifest({ mobile: /Android/i.test(req.headers['user-agent'] ?? '') })
+      const body = path === REMOTE_WEB_MANIFEST_PATH
+        ? remoteWebManifest()
         : path === REMOTE_WEB_SERVICE_WORKER_PATH
           ? REMOTE_WEB_SERVICE_WORKER
           : REMOTE_WEB_REGISTRATION
-      res.setHeader('Content-Type', isManifest
+      res.setHeader('Content-Type', path === REMOTE_WEB_MANIFEST_PATH
         ? 'application/manifest+json; charset=utf-8'
         : 'text/javascript; charset=utf-8')
       res.setHeader('Cache-Control', 'no-cache')
-      if (isManifest) res.setHeader('Vary', 'User-Agent')
       res.end(body)
       return
     }

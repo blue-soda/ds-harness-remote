@@ -33,22 +33,12 @@ export interface RemoteWebContext {
 /**
  * One installable app for the account; its pages then switch between Hosts.
  *
- * Desktop browsers use the full-bleed transparent artwork. Android/Edge use a
- * separate manifest with the same artwork inset into a 70% transparent safe
- * zone, exposed as `purpose: any` rather than `maskable`. Android's maskable
- * pipeline paints a black background behind transparent pixels, so the mobile
- * manifest must not opt into that treatment.
+ * Desktop and Android use the same full-bleed transparent artwork. The manifest
+ * deliberately omits `purpose: maskable`: Android/Edge renders maskable icons
+ * over a system background and paints transparent areas black, while the plain
+ * `any` icon keeps the transparent, full-size artwork everywhere.
  */
-export function remoteWebManifest(options: { mobile?: boolean } = {}): string {
-  const icons = options.mobile
-    ? [
-        { src: '/icon-192-safe.png?v=20261231-5', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/icon-512-safe.png?v=20261231-5', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      ]
-    : [
-        { src: '/icon-192.png?v=20261231-3', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/icon-512.png?v=20261231-3', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      ]
+export function remoteWebManifest(): string {
   return JSON.stringify({
     id: REMOTE_WEB_ACCOUNT_PATH,
     name: 'DeepSeek Harness Remote',
@@ -59,7 +49,10 @@ export function remoteWebManifest(options: { mobile?: boolean } = {}): string {
     display: 'standalone',
     background_color: '#f7f9fc',
     theme_color: '#f7f9fc',
-    icons,
+    icons: [
+      { src: '/icon-192.png?v=20261231-6', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icon-512.png?v=20261231-6', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    ],
   })
 }
 

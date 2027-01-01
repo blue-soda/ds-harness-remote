@@ -27,7 +27,7 @@ PWA 资产由 Server 提供：
 
 Host 的 DSH HTML 响应会被注入同一份 manifest、Apple/移动 Web App meta、注册脚本和 Host 身份 meta；BFF 不移除也不替换 DSH 页面本身。
 
-PWA 图标来自 `dsh-desktop` 的 1024px 透明源图（与当前 DSH 图标一致）。桌面端使用 `icon.png`（256）、`icon-192.png`、`icon-512.png`，保留透明背景与满版人物；Android 使用同一源图居中缩放到 70% 的透明安全区 `icon-192-safe.png`、`icon-512-safe.png`（`purpose: any`），避免 Android/Edge 的 maskable 处理裁切人物或把透明背景涂黑。manifest 按 `User-Agent` 返回并带 `Vary: User-Agent`，不再引用 maskable 图标；旧 `icon-maskable-512.png` 仅保留用于兼容已缓存清单。已安装的旧 PWA 可能缓存旧图标，需要卸载重装才能稳定刷新。
+PWA 图标来自 `dsh-desktop` 的 1024px 透明源图（与当前 DSH 图标一致）。桌面端和 Android 都使用满版透明的 `icon.png`（256）、`icon-192.png`、`icon-512.png`，manifest 图标使用 `?v=20261231-6`；清单不包含 maskable，也不按 `User-Agent` 分叉，因此 Android/Edge 不会把透明背景涂黑，人物大小与电脑端一致。旧的 `icon-maskable-512.png` 与 `icon-*-safe.png` 仅保留用于兼容已缓存清单。已安装的旧 PWA 可能缓存旧图标，需要卸载重装才能稳定刷新。
 
 ## 2. 浏览器会话与持久链接
 

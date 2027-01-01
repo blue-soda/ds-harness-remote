@@ -3,6 +3,13 @@
 按日期追加的验证记录（当时的构建、测试与实机结论）。**当前基线**摘要见 [development.md](development.md) 的
 Validation Baseline 小节；这里保留过程与当时的口径，便于回溯"某个结论是哪次验证得出的"。
 
+2027-01-01 Remote 0.6.4 图标满版与版本升级（本轮）：
+
+- 手机端透明 `any` 图标在 Android/Edge 上不再被安全区裁切，但 70% 安全区让手机图标人物比电脑端小；最终桌面与 Android 共用同一套满版透明 `icon-192.png` / `icon-512.png`（`?v=20261231-6`），manifest 不再按 `User-Agent` 分叉、不包含 maskable。手机重装 PWA 后人物大小与电脑端一致；旧的 `icon-*-safe.png` 与 `icon-maskable-512.png` 仍作为静态资源保留，用于兼容已缓存清单。
+- 插件版本从 0.6.3 提升到 0.6.4：根/插件 `package.json`、两份 `dsh-plugin.json`、`packages/plugin/src/version.ts` 全部为 0.6.4；`verify-version-sync` 与 `verify-dsh-plugin` 通过。重新构建并打包 `artifacts/release/blue-soda-dsh-remote-0.6.4.tgz`（SHA256 `dc4adb1dfd7f74b6d767212ab7f90a5e561c8fe6bcdb081f8c05fc321f736d3e`，内含 0.6.4 版本与 README）；本机 Desktop profile 已替换为 0.6.4 构建并通过 HMR 重载，生产 Host 上报 0.6.4。
+- 用户面版本同步：README/README.zh.md、`packages/plugin/README.md`、`docs/dsh-tui.md` 与落地页安装命令改为 0.6.4；CHANGELOG 与 `.github/release-notes.md` 增加 0.6.4；兼容性文档说明 0.6.4 沿用 0.6.3 的 DSH 0.4.0-rc.2 双实例基线，本轮未重跑双实例 smoke。
+- 验证：`pnpm -r check` / `pnpm -r test` 均 **exit 0**：Crypto 7、Protocol 234、browser 1、webrtc 62、client-core 41、vscode 13、Server 67、Plugin 492 通过 / 3 跳过，合计 **917 通过 / 3 跳过**。生产 Server 的桌面与 Android manifest 均返回 `/icon-192.png?v=20261231-6`、`/icon-512.png?v=20261231-6`，Host 在线 0.6.4；npm 0.6.4 尚未发布。
+
 2027-01-01 手机 PWA 图标透明背景修复（本轮）：
 
 - 手机 PWA 使用 v4 `maskable` 图标时，Android/Edge 的 maskable 处理把透明安全区背景渲染成黑色。`remoteWebManifest` 现在按 `User-Agent` 返回不同图标集合：桌面端继续使用满版透明 `icon-192.png` / `icon-512.png`（`?v=20261231-3`）；Android 使用同一 1024px 透明源图居中缩放到 70% 的 `icon-192-safe.png` / `icon-512-safe.png`（`?v=20261231-5`），`purpose` 全部为 `any`，清单中不再有 `maskable`。manifest 响应新增 `Vary: User-Agent`。旧 `icon-maskable-512.png` 文件保留用于兼容已缓存清单。

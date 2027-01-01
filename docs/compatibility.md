@@ -4,6 +4,8 @@
 
 Remote **0.6.3** was tested with two isolated Web profiles running DSH **0.4.0-rc.2**. The [DSH 0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5) support retained from 0.6.2 was not re-run in this round. Use the same DSH and Remote versions on both peers when possible. A peer dependency range alone does not establish runtime compatibility.
 
+Remote **0.6.4** keeps the same DSH compatibility baseline and ships browser-workspace/PWA stability fixes. The two-instance run below was performed on 0.6.3 and was not repeated for 0.6.4; the 0.6.4 patch passed production browser-workspace/PWA checks and the full unit suite.
+
 | DSH generation | Remote behavior | Verification for 0.6.3 |
 | --- | --- | --- |
 | 0.4.0-rc.2 | Typert V3, absolute workspace-file locations, workspace environments and resource checks, streamed session search, authenticated WebServer routes, DSH Web tunnel | Bidirectional Web profiles via forced Relay; Chromium plugin authorization/settings and the compact browser-workspace link; account Host manager, PWA install assets, Host removal, proxied DSH Web UI, WebSocket stream and 2 MB upload; workspace/session/events/file/environment/search/archive checks |

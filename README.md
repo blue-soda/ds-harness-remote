@@ -43,7 +43,7 @@ Return to the same Harness session from whichever device is with you. Harness ke
 The DeepSeek Harness desktop edition is supported. When installing manually, use this pinned
 plugin version through DSH's plugin manager:
 
-`@blue-soda/dsh-remote@0.6.3`
+`@blue-soda/dsh-remote@0.6.4`
 
 ## Features
 
@@ -57,6 +57,7 @@ plugin version through DSH's plugin manager:
 - Run a terminal-only [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile as a Host and authorize it with a GitHub QR code
 - The Harness Host does not need a public listening port. Connect securely from anywhere with internet access over a bidirectional end-to-end encrypted channel
 - Native workspace files, read-only previews, terminal access, and authorized local development-service previews are available through the Harness sidebar.
+- 0.6.4 stabilizes the browser workspace and PWA: larger WebSocket frame, backlog and read-batch limits, gzip for the DSH frontend, a Host-link entry for installed PWAs, transparent full-bleed icons without a maskable black background, and the plugin version bump to 0.6.4.
 - 0.6.3 adds the account-level browser workspace/PWA and removes the Android client. It keeps the `0.4.0-rc.2` plugin manager, session events, workspace files and workspace environments support, and still supports `0.3.0-rc.5`.
 - 0.6.2 added DSH `0.4.0-rc.2` support and the plugin-manager, workspace-file, status-stream and account fixes listed in the [changelog](CHANGELOG.md).
 - 0.6.1 treats expired Remote credentials as unauthorized, so a long-offline device re-authorizes through the logged-in DSH session instead of staying on "正在登录…".
@@ -69,7 +70,7 @@ plugin version through DSH's plugin manager:
 Remote supports the DeepSeek Harness desktop edition. Use this pinned plugin version through the
 command-line installation below:
 
-`@blue-soda/dsh-remote@0.6.3`
+`@blue-soda/dsh-remote@0.6.4`
 
 ### dsh-TUI Host
 
@@ -81,7 +82,7 @@ For terminal Host setup with [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI), 
 Add the exact package version through DSH's plugin manager for the `web` profile:
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.3
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.4
 ```
 
 `-w` targets the profile's own workspace root. It is required on pnpm below 11, which

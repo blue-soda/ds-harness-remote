@@ -121,18 +121,18 @@ node --import tsx/esm scripts/remote-e2e.mts --against=<id|name> browse-codex   
 
 ## Validation Baseline
 
-当前验证基线（2026-12-31，Remote **0.6.3**）：
+当前验证基线（2027-01-01，Remote **0.6.4**）：
 
-- DSH **0.4.0-rc.2** 已完成双实例与生产验证；DSH 0.3.0-rc.5 沿用 0.6.2 的结果，本轮未重跑。
-- 工作区检查：`pnpm -r check` **exit 0**；`pnpm -r test` **exit 0**。Crypto **7**、Protocol **234**、browser **1**、webrtc **62**、client-core **41**、vscode **13**、Server **68**、Plugin **492 通过 / 3 跳过**（50 个文件），合计 **918 通过 / 3 跳过**。本轮新增 Remote Web 请求头用例 3 个、状态流关闭流式回退用例 1 个、公开页面跨站导航用例 2 个、PWA 图标清单用例 2 个；`werift` 协商用例本轮通过。
+- DSH **0.4.0-rc.2** 沿用 0.6.3 的双实例兼容基线；0.6.4 本轮完成生产浏览器工作区/PWA 验证和全量单元测试，未重跑本地双实例 smoke。DSH 0.3.0-rc.5 沿用 0.6.2 的结果，本轮未重跑。
+- 工作区检查：`pnpm -r check` **exit 0**；`pnpm -r test` **exit 0**。Crypto **7**、Protocol **234**、browser **1**、webrtc **62**、client-core **41**、vscode **13**、Server **67**、Plugin **492 通过 / 3 跳过**（50 个文件），合计 **917 通过 / 3 跳过**。本轮新增 Remote Web 请求头用例 3 个、状态流关闭流式回退用例 1 个、公开页面跨站导航用例 2 个、PWA 图标清单用例 1 个；`werift` 协商用例本轮通过。
 - 本地双实例（`scripts/dsh-local-smoke.mjs`，DSH 0.4.0-rc.2，强制 Relay）：工作区/会话/事件/文件/环境/搜索/归档，加上紧凑浏览器工作区入口、弹窗按钮统一为 116×36 的断言、长期 Host 链接、PWA assets、账号 Host 管理、删除 Host 后的会话吊销、被代理的 DSH WebSocket、2 MB 上传、Host DSH Web UI，以及只显示当前已连接 Host 的 Remote 状态。本轮未重跑本地双实例 smoke；生产 Host 工作区已实测通过。
 - 网页端不提供登录；`/app/login` 重定向到 `/app/remote/`。Server 端用例覆盖 Host 链接摘要注册、重复摘要冲突、链接兑换、Host 删除与会话吊销、密钥轮换和断开实时连接。
 - Server UI 参考 ICME 2027 的字体、配色与版式：内嵌 Overpass 字体（SIL OFL 1.1）、海军蓝 `#182a54` 与青蓝 `#0d7f96` / `#1593ab`、浅蓝 `#e9f3fa` 首屏、内嵌圆角海军蓝产品面板、白色卡片与深海军蓝页脚；亮/暗主题与移动端保留，产品图更新为 `1680×762`。设计约束见 [apps/server/DESIGN.md](../apps/server/DESIGN.md)，字体授权在 `apps/server/web/public/fonts/overpass-OFL.txt`。
-- 生产 `https://sakakibara.ink:8443`：Desktop Host 0.6.3（DSH 0.4.0-rc.2）在线；长期 Host 链接、Host 管理、真实 DSH Web UI 和“已连接当前 Host”状态已实测，公开首页与无会话账号页符合预期。首页与 Host 管理页的 ICME 2027 风格、内嵌 Overpass 字体与更新后的产品图已实测；浏览器应用图标由 `dsh-desktop` 的 1024px 透明源图生成（桌面 any 图标透明满版，Android 清单使用 70% 透明安全区的 any 图标），账户页可直接安装 PWA。手机端 DSH 已卸载，手机作为 PWA 客户端需使用桌面 Host 的长期链接建立会话。网页登录页已移除。生产未执行删除 Host 或重新生成链接。
+- 生产 `https://sakakibara.ink:8443`：Desktop Host 0.6.4（DSH 0.4.0-rc.2）在线；长期 Host 链接、Host 管理、真实 DSH Web UI 和“已连接当前 Host”状态已实测，公开首页与无会话账号页符合预期。首页与 Host 管理页的 ICME 2027 风格、内嵌 Overpass 字体与更新后的产品图已实测；浏览器应用图标由 `dsh-desktop` 的 1024px 透明源图生成（桌面和 Android 均使用满版透明 any 图标），账户页可直接安装 PWA。手机端 DSH 已卸载，手机作为 PWA 客户端需使用桌面 Host 的长期链接建立会话。网页登录页已移除。生产未执行删除 Host 或重新生成链接。
 - 浏览器工作区稳定性（本轮生产实测）：Server BFF 与 Host 插件的 WebSocket 单帧上限从 2 MiB 提高到 32 MiB，生产 `DSH_SERVER_PEER_TIMEOUT_MS` 设为 120000；静态资源保留 `Accept-Encoding` 并由 DSH 以 gzip 返回。持久浏览器配置文件首次打开约 **9.3 秒**、缓存后约 **1.7 秒**，WebSocket 始终只有 1 个连接、0 次断开、0 次错误，没有失败请求或控制台错误。首次打开两个 DSH 前端组合包（约 6.9MB 与 4.2MB 原始）现在 gzip 后约 2.0MB 与 1.0MB。
-- PWA（本轮）：无会话账号页可直接粘贴 Host 链接或密钥，生产实测无效输入会提示、有效链接可进入“主机”页。PWA 从桌面图标启动时的顶层导航带 `Sec-Fetch-Site: cross-site`，Server 现允许 `/app/remote/`、`/` 等公开页面的文档导航，跨站 API 与 Host 链接兑换仍返回 403；这修复了 PWA 启动的 `AUTH_INVALID`。manifest 按 `User-Agent` 返回：桌面端 any 图标为透明满版（`?v=20261231-3`），Android 清单使用 70% 透明安全区的 `icon-192-safe.png` / `icon-512-safe.png`（`?v=20261231-5`，`purpose: any`），不再引用 maskable 图标（Android/Edge 的 maskable 处理会把透明背景涂黑）；manifest 响应带 `Vary: User-Agent`。已安装的旧 PWA 需卸载重装刷新图标；独立运行环境没有共享会话时必须粘贴一次 Host 链接。Remote Web 页面内 Remote 状态改用 unary 轮询，页面不再访问 Host 本机 SSE 路径。
+- PWA（本轮）：无会话账号页可直接粘贴 Host 链接或密钥，生产实测无效输入会提示、有效链接可进入“主机”页。PWA 从桌面图标启动时的顶层导航带 `Sec-Fetch-Site: cross-site`，Server 现允许 `/app/remote/`、`/` 等公开页面的文档导航，跨站 API 与 Host 链接兑换仍返回 403；这修复了 PWA 启动的 `AUTH_INVALID`。manifest 统一使用满版透明 any 图标（`icon-192.png` / `icon-512.png`，`?v=20261231-6`），不包含 maskable，也不按 `User-Agent` 分叉；这样 Android/Edge 不会把透明背景涂黑，手机人物大小与电脑端一致。已安装的旧 PWA 需卸载重装刷新图标；独立运行环境没有共享会话时必须粘贴一次 Host 链接。Remote Web 页面内 Remote 状态改用 unary 轮询，页面不再访问 Host 本机 SSE 路径。
 - WebSocket 读取批次（本轮）：Host 的 `ws.read` 每次最多返回 **1 MiB**，队列仍为 **64 MiB / 65536 条**、空闲关闭 **10 分钟**；Server 新增 `remote-web.ws.closed` 日志。此前一次读取 64 MiB 会超过 Remote 控制通道 **4 MiB** 的单条消息上限，导致 `RESPONSE_TOO_LARGE` 与 DSH WebSocket 周期重连。重跑工作区实测 WebSocket 1 个连接、0 次断开、0 次错误；服务端日志未再出现新的 `RESPONSE_TOO_LARGE`。
-- 分发边界（本轮）：本机 Desktop profile 已替换为包含上述 Host 插件改动的本地构建；插件版本仍为 0.6.3，而 npm 上的 0.6.3 是较早构建。要把这些 Host 插件改动分发到其他 Host，需要后续发布 0.6.4。仓库本轮改动尚未 commit/push；生产 Server 已部署本轮代码。
+- 分发边界（本轮）：插件版本已提升到 **0.6.4**，本机 Desktop profile 已替换为 0.6.4 构建并通过 HMR 重载，生产 Host 上报 0.6.4；npm 0.6.4 尚未发布。本仓库的 README、落地页安装命令和 CHANGELOG/发布说明已同步为 0.6.4；发布 npm 0.6.4 后即可分发给其他 Host。仓库改动尚未 push。
 - 详情和边界见[验证历史](validation-history.md)、[兼容性说明](compatibility.zh.md)与[浏览器工作区](browser-workspace.md)。Android 客户端已在 0.6.3 移除。
 
 ## 5. 运维

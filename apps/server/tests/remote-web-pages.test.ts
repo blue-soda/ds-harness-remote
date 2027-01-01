@@ -16,18 +16,7 @@ describe('account-level Remote Web PWA', () => {
     expect(manifest.scope).toBe('/app/remote/')
     expect(manifest.display).toBe('standalone')
     expect(manifest.icons.map(icon => icon.sizes)).toEqual(['192x192', '512x512'])
-    expect(manifest.icons.map(icon => icon.src)).toEqual(['/icon-192.png?v=20261231-3', '/icon-512.png?v=20261231-3'])
-    expect(manifest.icons.every(icon => icon.purpose === 'any')).toBe(true)
-  })
-
-  it('serves a transparent safe-zone icon set to Android without the maskable pipeline', () => {
-    const manifest = JSON.parse(remoteWebManifest({ mobile: true })) as {
-      start_url: string; scope: string; icons: Array<{ sizes: string; src: string; purpose: string }>
-    }
-    expect(manifest.start_url).toBe('/app/remote/')
-    expect(manifest.scope).toBe('/app/remote/')
-    expect(manifest.icons.map(icon => icon.src)).toEqual(['/icon-192-safe.png?v=20261231-5', '/icon-512-safe.png?v=20261231-5'])
-    expect(manifest.icons.map(icon => icon.sizes)).toEqual(['192x192', '512x512'])
+    expect(manifest.icons.map(icon => icon.src)).toEqual(['/icon-192.png?v=20261231-6', '/icon-512.png?v=20261231-6'])
     expect(manifest.icons.every(icon => icon.purpose === 'any')).toBe(true)
   })
 

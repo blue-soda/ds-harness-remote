@@ -51,6 +51,7 @@
 
 文档优先级：`protocol.md` 的线协议约束高于示例代码；Server 设计发生变化时必须同步检查协议兼容性和版本号。
 
+2027-01-01 Remote 0.6.4：浏览器工作区连接/PWA 稳定性修复，插件版本升至 0.6.4；README、落地页安装命令与 CHANGELOG/发布说明同步为 0.6.4；PWA 图标统一为透明满版 any（`?v=20261231-6`），不再包含 maskable；全量测试 917 通过 / 3 跳过。
 2027-01-01 手机 PWA 图标透明背景：Android 的 manifest 改为返回 `purpose: any` 的透明安全区图标（同一源图居中 70%），不再使用 `maskable`，避免 Edge/Android 把透明区域渲染成黑底；桌面端继续使用满版透明 any 图标。manifest 按 User-Agent 返回并带 `Vary: User-Agent`。
 2026-12-31 手机 PWA 自适应遮罩图标：电脑端 any 图标保持满版透明、与当前 DSH 一致；手机端使用的 `purpose: maskable` 改为同一 1024px 透明源图居中缩放到 70% 的透明安全区，避免 Android/Edge 系统遮罩裁掉头饰与肩部。maskable URL 升到 `?v=20261231-4`，any 图标与 favicon 保持 `?v=20261231-3`。
 2026-12-31 PWA 启动与图标：PWA 从桌面图标启动时的公开页面导航带 `Sec-Fetch-Site: cross-site`，Server 不再把它当跨站 API 拦截（跨站 API 与兑换仍 403），修复 PWA 启动 `AUTH_INVALID`；Host `ws.read` 每次最多返回 1 MiB，避免 Remote 控制通道超 4 MiB 引发 `RESPONSE_TOO_LARGE` 和 WebSocket 周期重连；PWA 图标改为与当前 DSH 图标一致的透明满版 `?v=20261231-3`。
