@@ -30,5 +30,7 @@
 - 按钮：999px 全圆角、最小高度 44px、15px / 600；主按钮海军蓝填充、白色文字与柔和阴影，hover 上浮 1px，active 缩放 .98；暗色模式的主按钮改用青蓝。灰色与红色按钮只用于次级与危险操作。
 - 卡片：20px 圆角、1px 蓝灰描边、`0 8px 24px rgba(24,42,84,.06)` 静止阴影与 `0 18px 40px rgba(24,42,84,.12)` hover 阴影；过渡 500ms `cubic-bezier(0.25,0.1,0.25,1)`。
 - 产品截图：`public/product-remote.webp`（1680×762，由本地 Host 管理页的真实布局截图生成），置于白色 16px 圆角框中，是 landing 的唯一产品媒体。
+- 浏览器应用图标：由 `dsh-desktop` 的 1024px 透明源图生成。桌面端使用满版透明的 `icon.png` / `icon-192.png` / `icon-512.png`（`?v=20261231-3`）；Android 的 manifest 使用同一源图居中缩放到 70% 的透明安全区 `icon-192-safe.png` / `icon-512-safe.png`（`?v=20261231-5`，`purpose: any`），避免 Android/Edge 的 maskable 处理把透明背景涂黑或裁掉人物。manifest 按 `User-Agent` 返回并带 `Vary: User-Agent`，不再引用 maskable 图标；旧 `icon-maskable-512.png` 保留用于兼容已缓存清单。账户页注入 manifest 与 Service Worker 注册，可直接安装 PWA。已安装的旧 PWA 需卸载重装刷新图标。
+- 无会话的账号页显示“需要 Host 链接”，并提供 Host 链接/密钥输入框；独立运行的 PWA 如果与浏览器不共享会话，也在同一页粘贴一次 Host 链接。兑换成功后跳转到 `/app/remote/` 的 Host 管理页。
 - 全部使用原生 React 组件与手写 CSS（`site.css`）；遵循 `prefers-reduced-motion`。页脚不再保留原作者署名。
 - 浏览器工作区插件弹窗的“复制链接 / 在浏览器中打开 / 重新生成”统一为 116×36px、12px 字号、8px 圆角。

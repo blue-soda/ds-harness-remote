@@ -51,6 +51,11 @@
 
 文档优先级：`protocol.md` 的线协议约束高于示例代码；Server 设计发生变化时必须同步检查协议兼容性和版本号。
 
+2027-01-01 手机 PWA 图标透明背景：Android 的 manifest 改为返回 `purpose: any` 的透明安全区图标（同一源图居中 70%），不再使用 `maskable`，避免 Edge/Android 把透明区域渲染成黑底；桌面端继续使用满版透明 any 图标。manifest 按 User-Agent 返回并带 `Vary: User-Agent`。
+2026-12-31 手机 PWA 自适应遮罩图标：电脑端 any 图标保持满版透明、与当前 DSH 一致；手机端使用的 `purpose: maskable` 改为同一 1024px 透明源图居中缩放到 70% 的透明安全区，避免 Android/Edge 系统遮罩裁掉头饰与肩部。maskable URL 升到 `?v=20261231-4`，any 图标与 favicon 保持 `?v=20261231-3`。
+2026-12-31 PWA 启动与图标：PWA 从桌面图标启动时的公开页面导航带 `Sec-Fetch-Site: cross-site`，Server 不再把它当跨站 API 拦截（跨站 API 与兑换仍 403），修复 PWA 启动 `AUTH_INVALID`；Host `ws.read` 每次最多返回 1 MiB，避免 Remote 控制通道超 4 MiB 引发 `RESPONSE_TOO_LARGE` 和 WebSocket 周期重连；PWA 图标改为与当前 DSH 图标一致的透明满版 `?v=20261231-3`。
+2026-12-31 浏览器工作区连接与 PWA 修复：WebSocket 单帧上限提升到 32 MiB，生产 Host 心跳容忍 120 秒；DSH 前端两个组合包经 gzip 从约 11.2MB 降到约 3MB，持久浏览器缓存后工作区打开约 1.7 秒；PWA 无会话页可粘贴 Host 链接，图标改为居中版本 `?v=20261231-2`。Host 插件本地已更新，待 0.6.4 分发。
+2026-12-31 浏览器应用图标与手机 PWA：图标改用 `dsh-desktop.ico`，manifest/favicon 使用版本参数；账户页可直接安装 PWA。手机端 DSH 卸载后，手机作为纯 PWA 客户端，需先用桌面 Host 的长期链接建立会话。
 2026-12-31 0.6.3 发布前微调：GitHub 胶囊文字按 Overpass 字体度量光学居中，Host 管理页 / 无访问页标题降到 32px，产品图重建为 1680×762；npm tarball 已按 0.6.3 打包。
 2026-12-31 ICME 2027 风格调整：`/` 与 `/app/remote/` 改用内嵌 Overpass、海军蓝/青蓝、浅蓝渐变首屏卡片、内嵌圆角海军蓝产品面板、白色图标卡片与深海军蓝页脚，替换纯黑产品区；首页产品截图同步更新，亮/暗主题与移动端保留。
 2026-12-31 Apple 风格重绘与按钮统一：`/` 与 `/app/remote/` 改为冷灰画布、单一系统蓝、SF Pro、24px 卡片、999px 胶囊按钮、500ms 缓动与真实产品截图，亮/暗与移动端保留；插件工作区弹窗的复制/打开/重新生成按钮统一为 116×36。

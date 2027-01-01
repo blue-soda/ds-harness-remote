@@ -85,7 +85,7 @@
       }
   }
   function createStatusFeed(options) {
-    let listeners = /* @__PURE__ */ new Set(), pollIntervalMs = options.pollIntervalMs ?? 1500, openTimeoutMs = options.openTimeoutMs ?? 4e3, createSource = options.createSource ?? ((url) => new EventSource(url)), status, source, openTimer, pollTimer, publish = (next) => {
+    let listeners = /* @__PURE__ */ new Set(), pollIntervalMs = options.pollIntervalMs ?? 1500, openTimeoutMs = options.openTimeoutMs ?? 4e3, stream = options.stream ?? !0, createSource = options.createSource ?? ((url) => new EventSource(url)), status, source, openTimer, pollTimer, publish = (next) => {
       status = next;
       for (let listener of [...listeners]) listener(next);
     }, teardown = () => {
@@ -98,6 +98,10 @@
     }, fallbackToPolling = (reason) => {
       pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), poll(), pollTimer = setInterval(poll, pollIntervalMs));
     }, openStream = () => {
+      if (!stream) {
+        fallbackToPolling("unsupported");
+        return;
+      }
       let opened;
       try {
         opened = createSource(options.url);
@@ -2845,11 +2849,14 @@
           }
           if (!result.ok) throw controlFailure(result.error, t);
           return result.value;
-        }, statusFeed = createStatusFeed({
+        }, remoteWeb = document.querySelector('meta[name="dsh-remote-host-id"]') !== null, statusFeed = createStatusFeed({
           url: STATUS_STREAM_PATH,
+          stream: !remoteWeb,
           readStatus: () => control("status"),
-          onFallback: (reason) => {
-            console.warn("ds-harness-remote: status event stream unavailable, polling status instead:", reason);
+          ...remoteWeb ? {} : {
+            onFallback: (reason) => {
+              console.warn("ds-harness-remote: status event stream unavailable, polling status instead:", reason);
+            }
           }
         });
         ctx.effect(() => () => statusFeed.close(), "ds-harness-remote: status stream");

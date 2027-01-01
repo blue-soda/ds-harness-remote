@@ -3607,12 +3607,20 @@ function CodexConnectionDetails(props: {
       // One pushed status stream feeds every Host-status render in this page.
       // Hosts without the event stream keep answering the unary status control
       // call, which the feed itself polls at the interval this replaced.
+      // A Remote Web page is proxied under /app/remote/<hostId>/ and does not
+      // own the Host-local SSE route; it reads the unary status control instead.
+      const remoteWeb = document.querySelector('meta[name="dsh-remote-host-id"]') !== null
       const statusFeed = createStatusFeed<RemoteStatus>({
         url: STATUS_STREAM_PATH,
+        stream: !remoteWeb,
         readStatus: () => control<RemoteStatus>('status'),
-        onFallback: reason => {
-          console.warn('ds-harness-remote: status event stream unavailable, polling status instead:', reason)
-        },
+        ...(remoteWeb
+          ? {}
+          : {
+            onFallback: reason => {
+              console.warn('ds-harness-remote: status event stream unavailable, polling status instead:', reason)
+            },
+          }),
       })
       ctx.effect(() => () => statusFeed.close(), 'ds-harness-remote: status stream')
       // The fallback answers remote data from the local shell, so a reconnect can leave the renderer

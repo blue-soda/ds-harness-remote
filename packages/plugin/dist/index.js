@@ -15195,8 +15195,11 @@ var LoopbackHost = class {
     this.maxConnections = options.maxConnections ?? LOOPBACK_MAX_CONNECTIONS;
     this.maxWsPayload = options.maxWsPayload ?? LOOPBACK_MAX_WS_BYTES;
     this.maxWsQueueBytes = options.maxWsQueueBytes ?? 1024 * 1024;
+    this.maxWsReadBytes = options.maxWsReadBytes ?? 1024 * 1024;
+    this.maxWsQueueMessages = options.maxWsQueueMessages ?? 256;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 6e4;
     this.timer = setInterval(() => {
-      for (const [id4, handle] of this.handles) if (Date.now() - handle.touched > 6e4) this.close(id4);
+      for (const [id4, handle] of this.handles) if (Date.now() - handle.touched > this.idleTimeoutMs) this.close(id4);
     }, 1e4);
     this.timer.unref();
   }
@@ -15210,6 +15213,9 @@ var LoopbackHost = class {
   maxConnections;
   maxWsPayload;
   maxWsQueueBytes;
+  maxWsReadBytes;
+  maxWsQueueMessages;
+  idleTimeoutMs;
   setPorts(ports) {
     this.ports = [...ports];
     const allowed = new Set(ports);
@@ -15374,7 +15380,7 @@ var LoopbackHost = class {
           });
           let bytes = 0;
           const messages = [];
-          while (handle.messages.length > 0 && bytes < this.maxWsQueueBytes) {
+          while (handle.messages.length > 0 && bytes < this.maxWsReadBytes) {
             const message = handle.messages.shift();
             bytes += message.data.length;
             messages.push(message);
@@ -15528,7 +15534,7 @@ var LoopbackHost = class {
       socket.on("message", (data2, binary) => {
         if (handle.closed) return;
         const message = { data: Buffer.from(data2).toString("base64"), binary };
-        if (handle.bytes + message.data.length > this.maxWsQueueBytes || handle.messages.length >= 256) {
+        if (handle.bytes + message.data.length > this.maxWsQueueBytes || handle.messages.length >= this.maxWsQueueMessages) {
           this.close(value.id, handle);
           return;
         }
@@ -31364,8 +31370,18 @@ var DshWebRemote = class {
     rejectUnauthorized: !LOOPBACK_HOSTS.has(target2.host),
     maxConnections: MAX_DSH_WEB_CONNECTIONS,
     // DSH's native stream mux frames can exceed the preview defaults.
-    maxWsPayload: 2 * 1024 * 1024,
-    maxWsQueueBytes: 8 * 1024 * 1024
+    maxWsPayload: 32 * 1024 * 1024,
+    maxWsQueueBytes: 64 * 1024 * 1024,
+    // One ws.read must fit the secure RPC message limit (4 MiB). Queueing is
+    // wider, but each Host response carries at most this batch.
+    maxWsReadBytes: 1024 * 1024,
+    // A DSH mux can burst thousands of small frames while a phone drains a
+    // large session. Keep those frames until the browser catches up; the byte
+    // limit above is the memory bound.
+    maxWsQueueMessages: 65536,
+    // A slow browser can keep the Server busy sending for more than the
+    // preview default of one minute between ws.read calls.
+    idleTimeoutMs: 10 * 6e4
   });
   /** Report whether the current Host can serve its DSH Web UI. Never returns credentials. */
   async describe() {
@@ -31389,7 +31405,12 @@ var DshWebRemote = class {
       const cookie = await this.ensureCookie(target2);
       const transformed = {
         ...value,
-        headers: requestHeaders(value.headers, target2, cookie)
+        headers: requestHeaders(
+          value.headers,
+          target2,
+          cookie,
+          value.op === "http.open" && isCompressibleAssetPath(value.path)
+        )
       };
       const result2 = await this.ensureLoopback(target2).call(transformed);
       if (value.op === "http.open") return stripResponseCookies(result2);
@@ -31508,17 +31529,21 @@ var DshWebRemote = class {
     });
   }
 };
-function requestHeaders(headers, target2, cookie) {
+function requestHeaders(headers, target2, cookie, compress = false) {
   const omitted = /* @__PURE__ */ new Set(["cookie", "authorization", "origin", "referer", "accept-encoding", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"]);
   const origin = `${target2.protocol}//${target2.authority}`;
+  const encoding = compress ? headers.find(([name2]) => name2.toLowerCase() === "accept-encoding")?.[1] : void 0;
   return [
     ...headers.filter(([name2]) => !omitted.has(name2.toLowerCase())),
     ["cookie", cookie],
     ["origin", origin],
     ["referer", `${origin}/`],
-    ["accept-encoding", "identity"],
+    ["accept-encoding", encoding !== void 0 && encoding.trim() !== "" ? encoding : "identity"],
     ["sec-fetch-site", "same-origin"]
   ];
+}
+function isCompressibleAssetPath(path) {
+  return /^\/(?:assets|plugins)\//.test(path) || /\.(?:js|mjs|css|map|json|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|otf|txt|xml)$/i.test(path);
 }
 function stripResponseCookies(result) {
   if (typeof result !== "object" || result === null) return result;

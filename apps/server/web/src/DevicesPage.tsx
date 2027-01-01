@@ -1,6 +1,6 @@
 // Account-level Host management for the browser workspace. The workspace itself
 // remains each Host's own DSH Web UI, proxied through /app/remote/<hostId>/.
-import { useCallback, useEffect, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from 'react'
 import { api, apiDelete, RequestError, type Device, type DeviceList } from './api'
 import { ArrowRightIcon, RefreshIcon, TrashIcon } from './icons'
 import { SiteFooter } from './SiteFooter'
@@ -19,6 +19,29 @@ function hostStatus(device: Device): { label: string; tone: 'online' | 'offline'
   if (device.online) return { label: '在线', tone: 'online' }
   if (device.hostControl === false) return { label: '未允许控制', tone: 'paused' }
   return { label: '离线', tone: 'offline' }
+}
+
+/**
+ * Read the browser access key out of whatever the user pasted: the full Host
+ * link, its `#key=...` fragment, `key=...`, or the bare key. Installed PWAs
+ * start at `/app/remote/` without a fragment, so this form is how an existing
+ * install can be handed a Host link later.
+ */
+function hostKeyFromInput(input: string): string | undefined {
+  const text = input.trim()
+  if (text === '') return undefined
+  const keyPattern = /^[A-Za-z0-9_-]{43}$/
+  try {
+    const url = new URL(text)
+    const key = new URLSearchParams(url.hash.slice(1)).get('key') ?? url.searchParams.get('key')
+    return key !== null && keyPattern.test(key) ? key : undefined
+  } catch {
+    // Not a URL; accept the fragment/query form and the bare key below.
+  }
+  const params = new URLSearchParams(text.replace(/^[#?]/, ''))
+  const key = params.get('key')
+  if (key !== null) return keyPattern.test(key) ? key : undefined
+  return keyPattern.test(text) ? text : undefined
 }
 
 function InstallAppButton() {
@@ -72,6 +95,31 @@ function DeleteHostDialog(props: {
 }
 
 export function AccessRequired({ linkExpired = false, message }: { linkExpired?: boolean; message?: string }) {
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function connect(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    if (busy) return
+    const key = hostKeyFromInput(input)
+    if (key === undefined) {
+      setError('请粘贴 Host 提供的浏览器链接或密钥。')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await api('/auth/browser-access/redeem', { key })
+      window.location.replace('/app/remote/')
+    } catch (err) {
+      setError(err instanceof RequestError && err.status === 401
+        ? '此链接已失效，请在 Host 重新生成。'
+        : err instanceof Error ? err.message : '无法连接 Server。')
+      setBusy(false)
+    }
+  }
+
   return <div className="site">
     <SiteHeader />
     <main className="access-main">
@@ -79,8 +127,29 @@ export function AccessRequired({ linkExpired = false, message }: { linkExpired?:
         <p className="eyebrow">Browser Workspace</p>
         <h1>需要 Host 链接</h1>
         <p>在 Host 插件的 Remote 面板中打开浏览器工作区。</p>
+        <form className="access-form" onSubmit={event => void connect(event)}>
+          <label className="access-label" htmlFor="host-link">Host 链接</label>
+          <input
+            id="host-link"
+            className="access-input"
+            type="text"
+            inputMode="text"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            placeholder="粘贴 Host 链接或密钥"
+            value={input}
+            disabled={busy}
+            onChange={event => setInput(event.target.value)}
+          />
+          <button type="submit" className="button button-primary access-submit" disabled={busy || input.trim() === ''}>
+            {busy ? '连接中…' : '连接 Host'}
+          </button>
+        </form>
+        <p className="access-hint">手机上的应用独立运行时不会共享浏览器里的登录，贴入一次 Host 链接即可。</p>
         {linkExpired ? <p className="access-note">此链接已失效，请在 Host 重新生成。</p> : null}
-        {linkExpired || message === undefined ? null : <p className="access-note">{message}</p>}
+        {error === '' ? null : <p className="access-note" role="alert">{error}</p>}
+        {linkExpired || message === undefined || error !== '' ? null : <p className="access-note">{message}</p>}
       </div>
     </main>
     <SiteFooter />

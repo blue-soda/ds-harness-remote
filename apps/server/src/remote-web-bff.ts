@@ -28,7 +28,7 @@ const RESPONSE_HOP_HEADERS = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'content-length', 'set-cookie',
 ])
-const WS_MAX_BROWSER_PAYLOAD = 2 * 1024 * 1024
+const WS_MAX_BROWSER_PAYLOAD = 32 * 1024 * 1024
 const HTTP_HTML_MAX_BYTES = 8 * 1024 * 1024
 
 function debug(event: string, fields: Record<string, unknown> = {}): void {
@@ -315,7 +315,10 @@ export class RemoteWebBff {
         }
         throw error
       }
-      const headers = requestHeaders(request.rawHeaders)
+      const headers = requestHeaders(
+        request.rawHeaders,
+        !isDocumentRequest(request) && isCompressibleAssetPath(suffix),
+      )
       const path = `${suffix}${search}`
       const hasBody = method !== 'GET' && method !== 'HEAD'
       const contentLength = Number(request.headers['content-length'])
@@ -480,24 +483,38 @@ export class RemoteWebBff {
     }
     this.wss.handleUpgrade(request, socket, head, browser => {
       this.browserSockets.add(browser)
-      void this.pumpWebSocket(bridge, handleId!, browser)
+      void this.pumpWebSocket(bridge, handleId!, browser, hostDeviceId, suffix)
     })
   }
 
-  private async pumpWebSocket(bridge: RemoteWebBridge, handleId: string, browser: WebSocket): Promise<void> {
+  private async pumpWebSocket(
+    bridge: RemoteWebBridge,
+    handleId: string,
+    browser: WebSocket,
+    hostDeviceId: string,
+    path: string,
+  ): Promise<void> {
     let closed = false
+    let hostClosed = false
     const readAbort = new AbortController()
-    const finish = (): void => {
+    const finish = (cause: string, code?: number, failure?: string): void => {
       if (closed) return
       closed = true
       debug('ws.finish', { readyState: browser.readyState })
+      this.options.log?.('remote-web.ws.closed', {
+        hostDeviceId,
+        path,
+        cause,
+        ...(code === undefined ? {} : { code }),
+        ...(failure === undefined ? {} : { failure }),
+      })
       readAbort.abort()
       this.browserSockets.delete(browser)
       if (browser.readyState === WebSocket.OPEN || browser.readyState === WebSocket.CONNECTING) browser.close(1011, 'Host disconnected')
       bridge.closeHandle(handleId)
     }
-    browser.on('close', finish)
-    browser.on('error', finish)
+    browser.on('close', code => finish('browser-close', code))
+    browser.on('error', () => finish('browser-error'))
     let sends = Promise.resolve()
     browser.on('message', (data, isBinary) => {
       if (closed) return
@@ -509,7 +526,7 @@ export class RemoteWebBff {
         debug('ws.forwarded', { bytes: encoded.length })
       }).catch((error: unknown) => {
         debug('ws.forward.failed', { code: errorCode(error) ?? 'unknown' })
-        finish()
+        finish('send-failed', undefined, errorCode(error) ?? 'unknown')
       })
     })
     try {
@@ -529,19 +546,24 @@ export class RemoteWebBff {
           await sendBrowser(browser, bytes, item.binary === true)
           debug('ws.delivered', { bytes: bytes.length })
         }
-        if (record.closed === true) break
+        if (record.closed === true) {
+          hostClosed = true
+          break
+        }
       }
     } catch (error) {
+      const failure = errorCode(error) ?? 'unknown'
       debug('ws.pump.failed', {
-        code: errorCode(error) ?? 'unknown',
+        code: failure,
         message: error instanceof Error ? error.message : String(error),
       })
+      if (!hostClosed) finish('pump-failed', undefined, failure)
       // A closed browser or link ends the pump; finish() is idempotent.
     } finally {
       if (closed) {
         this.browserSockets.delete(browser)
       } else {
-        finish()
+        finish(hostClosed ? 'host-closed' : 'pump-failed')
       }
     }
   }
@@ -629,17 +651,31 @@ export class RemoteWebBff {
   }
 }
 
-function requestHeaders(rawHeaders: string[]): Array<[string, string]> {
+function requestHeaders(rawHeaders: string[], acceptEncoding = false): Array<[string, string]> {
   const pairs: Array<[string, string]> = []
   for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
     const name = rawHeaders[index]!
     const value = rawHeaders[index + 1]!
-    if (HOP_HEADERS.has(name.toLowerCase())) continue
-    if (name.toLowerCase().startsWith('x-forwarded-')) continue
+    const lower = name.toLowerCase()
+    // DSH Web compresses its large plugin and asset bundles. Forwarding the
+    // browser's Accept-Encoding for static paths lets it stay compressed end to
+    // end; document HTML stays identity so the page can be rewritten below.
+    if (lower === 'accept-encoding' && acceptEncoding) {
+      pairs.push([name, value])
+      continue
+    }
+    if (HOP_HEADERS.has(lower)) continue
+    if (lower.startsWith('x-forwarded-')) continue
     pairs.push([name, value])
     if (pairs.length >= 64) break
   }
   return pairs
+}
+
+/** Static asset paths whose response body may reach the browser compressed. */
+function isCompressibleAssetPath(path: string): boolean {
+  return /^\/(?:assets|plugins)\//.test(path)
+    || /\.(?:js|mjs|css|map|json|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|otf|txt|xml)$/i.test(path)
 }
 
 function responseHeaders(headers: Array<[string, string]>, hostDeviceId: string): Array<[string, string]> {

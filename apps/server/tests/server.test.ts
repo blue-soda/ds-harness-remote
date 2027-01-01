@@ -95,6 +95,58 @@ beforeEach(async () => {
 })
 afterEach(async () => { for (const ws of sockets.splice(0)) ws.terminate(); await app.close(); rmSync(dir, { recursive: true, force: true }) })
 
+describe('public document navigation', () => {
+  it('serves the PWA and landing pages to a cross-site top-level navigation', async () => {
+    const headers = {
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+      accept: 'text/html',
+    }
+    const accountPage = await fetch(`${base}/app/remote/`, { headers })
+    expect(accountPage.status).toBe(200)
+    expect(await accountPage.text()).toContain('<div id="root">')
+    const landing = await fetch(`${base}/`, { headers })
+    expect(landing.status).toBe(200)
+  })
+
+  it('keeps cross-site API requests rejected', async () => {
+    const response = await fetch(`${base}/api/v1/auth/me`, {
+      headers: { 'sec-fetch-site': 'cross-site', accept: 'application/json' },
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: { code: 'AUTH_INVALID' } })
+    const redeem = await fetch(`${base}/api/v1/auth/browser-access/redeem`, {
+      method: 'POST',
+      headers: { 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 'x'.repeat(43) }),
+    })
+    expect(redeem.status).toBe(403)
+  })
+})
+
+describe('PWA icon manifest variants', () => {
+  it('serves full-bleed icons to desktop and transparent safe-zone icons to Android', async () => {
+    const desktopResponse = await fetch(`${base}/app/remote/manifest.webmanifest`, {
+      headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36' },
+    })
+    expect(desktopResponse.status).toBe(200)
+    expect(desktopResponse.headers.get('vary')).toContain('User-Agent')
+    const desktop = await desktopResponse.json() as { icons: Array<{ src: string; purpose: string }> }
+    expect(desktop.icons.map(icon => icon.src)).toEqual(['/icon-192.png?v=20261231-3', '/icon-512.png?v=20261231-3'])
+    expect(desktop.icons.every(icon => icon.purpose === 'any')).toBe(true)
+
+    const androidResponse = await fetch(`${base}/app/remote/manifest.webmanifest`, {
+      headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36' },
+    })
+    expect(androidResponse.status).toBe(200)
+    expect(androidResponse.headers.get('vary')).toContain('User-Agent')
+    const android = await androidResponse.json() as { icons: Array<{ src: string; purpose: string }> }
+    expect(android.icons.map(icon => icon.src)).toEqual(['/icon-192-safe.png?v=20261231-5', '/icon-512-safe.png?v=20261231-5'])
+    expect(android.icons.every(icon => icon.purpose === 'any')).toBe(true)
+  })
+})
+
 describe('control heartbeat', () => {
   it('rejects a grace period that does not span two intervals', () => {
     // The check runs once per interval, so a shorter grace period drops every peer on the next check:

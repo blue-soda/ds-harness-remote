@@ -9,10 +9,10 @@ https://<server>/app/remote/#key=<Host 本地密钥>
 ```
 
 - Host 的 Remote 面板把**浏览器工作区**收在一个紧凑按钮中；点击后才展示链接、二维码、复制/打开和重新生成。链接属于 Host 已授权的 Server 账号，不属于某台 Host。
-- Server 不提供网页登录。`/app/login` 仅重定向到 `/app/remote/`；没有有效会话时，账号页会说明需要从 Host 打开链接。
+- Server 不提供网页登录。`/app/login` 仅重定向到 `/app/remote/`；没有有效会话时，账号页显示“需要 Host 链接”，并提供输入框直接粘贴 Host 链接或密钥；兑换后进入账号 Host 管理页。独立运行的 PWA 也通过这一入口建立会话。
 - Host 在本地生成并保存 256 位密钥；链接与二维码把密钥放在 URL 片段中。浏览器脚本读取片段，通过 `POST /api/v1/auth/browser-access/redeem` 兑换 30 天 HttpOnly、`SameSite=Strict` 浏览器会话。片段不会随请求发送给 Server，也不进入反向代理或访问日志。
 - 兑换成功后浏览器保留 `#key` 片段，因此同一个链接可以收藏、再次打开或重复使用；每次打开都会刷新浏览器会话。
-- 页面可安装为 PWA。安装后的 `start_url` 与 `scope` 都是 `/app/remote/`，可以在同一账号的 Host 之间切换；PWA 启动时不带片段，凭 30 天会话进入，过期后重新打开 Host 链接。
+- 页面可安装为 PWA。安装后的 `start_url` 与 `scope` 都是 `/app/remote/`，可以在同一账号的 Host 之间切换；PWA 启动时不带片段，凭 30 天会话进入。独立运行环境的存储如果与浏览器不共享，PWA 会在同一页面要求粘贴一次 Host 链接；会话过期后重新粘贴即可。
 - 选择在线 Host 后进入 `/app/remote/<hostId>/`，加载该 Host 自己的 DSH Web UI。
 - BFF 会把 Host 身份写入被代理 DSH 页面的 meta（`dsh-remote-host-id`、`dsh-remote-host-name`）。Host 插件读取它后，Remote 状态显示“已连接 <Host> Host”，并隐藏其他 Host 的列表与入口，不能从该页面再连接别的 Host。
 - 离线、DSH Web 不可用、DSH Web 拒绝认证或桥接失败时，BFF 返回独立的说明页；Host 不在线时不会使用旧缓存冒充工作区。
@@ -26,6 +26,8 @@ PWA 资产由 Server 提供：
 | `/app/remote/remote-web.js` | 在账号页和 Host 的 DSH 页注册 Service Worker |
 
 Host 的 DSH HTML 响应会被注入同一份 manifest、Apple/移动 Web App meta、注册脚本和 Host 身份 meta；BFF 不移除也不替换 DSH 页面本身。
+
+PWA 图标来自 `dsh-desktop` 的 1024px 透明源图（与当前 DSH 图标一致）。桌面端使用 `icon.png`（256）、`icon-192.png`、`icon-512.png`，保留透明背景与满版人物；Android 使用同一源图居中缩放到 70% 的透明安全区 `icon-192-safe.png`、`icon-512-safe.png`（`purpose: any`），避免 Android/Edge 的 maskable 处理裁切人物或把透明背景涂黑。manifest 按 `User-Agent` 返回并带 `Vary: User-Agent`，不再引用 maskable 图标；旧 `icon-maskable-512.png` 仅保留用于兼容已缓存清单。已安装的旧 PWA 可能缓存旧图标，需要卸载重装才能稳定刷新。
 
 ## 2. 浏览器会话与持久链接
 
@@ -68,7 +70,9 @@ Server 为每个 `(账号, Host)` 维护一个隐藏的 `Remote Web` 客户端�
 - Server 以这个身份、强制 Relay，与 Host 建立现有 Noise 加密通道；浏览器只持有 Server 登录 Cookie。
 - 浏览器请求由 Server BFF 转发到 Host；Host 插件通过 DSH 的 `webserver/entry-url` 事件取得本机 DSH Web 启动 token，在 Host 内换取 DSH 浏览器 Cookie，再以 loopback `Origin` 请求本机 DSH Web。Server 不接收 DSH 启动 token 或 Cookie。
 - 转发到浏览器前，Host 会移除 DSH 响应的 `Set-Cookie`；浏览器 Cookie、Authorization、Origin、Referer 和 fetch 元数据不会作为上游身份凭据发往 Host。
-- 浏览器 WebSocket 与 DSH Web WebSocket 双向转发，单帧上限 2 MiB；HTTP 响应 HTML 上限 8 MiB，响应体流式转发。
+- 浏览器 WebSocket 与 DSH Web WebSocket 双向转发，单帧上限 32 MiB（早期 0.6.3 构建为 2 MiB，长会话的大帧会触发断线）；HTTP 响应 HTML 上限 8 MiB，响应体流式转发。浏览器请求的 `Accept-Encoding` 只对静态资源路径（`/plugins/`、`/assets/` 等）转发，Host 插件保留该编码，DSH Web 以 gzip 返回大型客户端插件包；文档 HTML 仍用 identity，便于 BFF 注入 PWA 与 Host 身份。
+- DSH 的客户端插件前端资源带 `Cache-Control: public, max-age=31536000, immutable` 与 `rev`。浏览器按 URL 缓存，第二次打开同一工作区不再下载约 11 MiB 的原始前端（gzip 后约 3 MiB）。
+- Remote Web 页面里的 Remote 状态流不使用 Host 本机的 EventSource 路径：该页面被代理在 `/app/remote/<hostId>/` 下，Host 插件检测 `dsh-remote-host-id` 后改为通过 DSH 连接的 unary `status` 轮询；本地 DSH 页面仍使用 SSE。
 
 因此信任边界是：
 
@@ -141,3 +145,4 @@ location /app/remote/ {
 - PWA 入口按账号统一为 `/app/remote/`，不再为每台 Host 生成独立安装入口。Host 页面仍保留 `/app/remote/<hostId>/` 路径，重定向和相对资源会保持该前缀。
 - 浏览器工作区的 Service Worker 是 pass-through 的；不提供离线编辑和离线会话缓存。
 - 浏览器端的 DSH Web 认证由 Host 内部换取；不要尝试在 Server 侧注入或缓存 DSH 启动 token。
+- 浏览器工作区加载的是 Host 的完整 DSH Web 前端。DSH 0.4.0-rc.2 预加载两个客户端插件组合包（约 6.9 MB 与 4.2 MB 原始大小，gzip 后约 2.0 MB 与 1.0 MB）；它们不是会话历史。首次打开或 DSH/插件升级导致 `rev` 变化时需要重新下载，之后命中浏览器缓存。会话历史仍按页读取（每页最多 50 条并受 4 MiB 加密消息上限约束），不会随前端包大小增长。

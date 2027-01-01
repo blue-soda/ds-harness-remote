@@ -3,6 +3,41 @@
 按日期追加的验证记录（当时的构建、测试与实机结论）。**当前基线**摘要见 [development.md](development.md) 的
 Validation Baseline 小节；这里保留过程与当时的口径，便于回溯"某个结论是哪次验证得出的"。
 
+2027-01-01 手机 PWA 图标透明背景修复（本轮）：
+
+- 手机 PWA 使用 v4 `maskable` 图标时，Android/Edge 的 maskable 处理把透明安全区背景渲染成黑色。`remoteWebManifest` 现在按 `User-Agent` 返回不同图标集合：桌面端继续使用满版透明 `icon-192.png` / `icon-512.png`（`?v=20261231-3`）；Android 使用同一 1024px 透明源图居中缩放到 70% 的 `icon-192-safe.png` / `icon-512-safe.png`（`?v=20261231-5`），`purpose` 全部为 `any`，清单中不再有 `maskable`。manifest 响应新增 `Vary: User-Agent`。旧 `icon-maskable-512.png` 文件保留用于兼容已缓存清单。
+- 生产验证：桌面 UA 清单返回 v3 满版 any 图标；Android UA 清单返回 v5 安全区 any 图标；两者均带 `Vary: User-Agent`，且都不含 maskable；安全区图标 512 内容包围盒 `(77, 77, 435, 435)`、透明角点为 0；Host 在线。全量 `pnpm -r check` / `pnpm -r test` 均 **exit 0**：Server 68、Plugin 492 通过 / 3 跳过，合计 **918 通过 / 3 跳过**；Server 与插件构建通过。
+- 手机需要删除旧 PWA 后重新安装才能拿到 Android 新清单/图标；电脑端 PWA 图标不需要重装。
+
+2026-12-31 手机 PWA 自适应图标遮罩修复（本轮）：
+
+- 电脑端 v3 透明满版图标与当前 DSH 图标一致；手机端（Edge/Android）使用 `purpose: maskable` 图标时会套用系统自适应遮罩，满版图标的头饰与肩部被裁掉。`icon-maskable-512.png` 改为同一 1024px 透明源图居中缩放到 **70%** 的透明安全区，`icon.png` / `icon-192.png` / `icon-512.png` 保持满版透明。manifest 的 maskable URL 升到 `?v=20261231-4`，any 图标与 favicon 保持 `?v=20261231-3`。
+- 生产验证：manifest 中 maskable 指向 `v4`，文件为 512 RGBA，alpha bbox `(77, 77, 435, 435)`（内容占 70%）；any 图标仍为 v3 满版图。Server 66 项测试与构建通过；重启后 Host 在线。手机需要删除旧 PWA 后重新安装才能刷新桌面图标，电脑端 PWA 图标不需要重装。
+
+2026-12-31 PWA 启动、WebSocket 读取批次与透明满版图标（本轮）：
+
+- PWA 启动 `AUTH_INVALID`：Nginx 日志显示 Android 端的 `GET /app/remote/` 为 **403**，同一时段 `GET /api/v1/auth/me` 为 **200**；403 响应体是 `AUTH_INVALID`。安装后的 PWA 从桌面图标启动时，顶层导航带 `Sec-Fetch-Site: cross-site`，被 Server 的全局跨站检查拦截；普通浏览器打开 Host 链接不带该头。Server 现允许公开页面（`/`、`/app`、`/app/login`、`/app/remote/`）的顶层文档导航带该头；`/api/v1/auth/me` 与 `POST /api/v1/auth/browser-access/redeem` 的跨站请求仍返回 403。生产 curl 验证：带 cross-site 与不匹配 Origin 的 `/app/remote/` 返回 200，跨站 API/redeem 为 403。
+- WebSocket 响应上限：新增 `remote-web.ws.closed` 日志后，生产日志显示 Android 端 `api/remote.mux` 反复因 `pump-failed / RESPONSE_TOO_LARGE` 关闭。原因是 Host 的 `ws.read` 一次最多返回 64 MiB 的排队消息，超过 Remote 控制通道 4 MiB 的单条消息上限。现在队列保持 **64 MiB / 65536 条**、空闲关闭 **10 分钟**，每次 `ws.read` 最多返回 **1 MiB**；重跑工作区实测 WebSocket 1 个连接、0 次断开、0 次错误，日志不再出现新的 `RESPONSE_TOO_LARGE`。同时修复了慢网络下 Host 侧 WebSocket 队列只允许 256 条/空闲 60 秒导致的主动断开。
+- 图标：PWA 图标从白底、84% 内容的 v2 改为使用 `dsh-desktop` 的 1024px 透明源图 `customize/assets/icon.png`，保留透明背景与满版人物，与当前 DSH 桌面图标一致；`icon.png`（256）、`icon-192.png`、`icon-512.png` 与 `icon-maskable-512.png` 均由该源图缩放，maskable 不再使用 70% 安全区白底。manifest 与 favicon 版本升到 `?v=20261231-3`。生产验证四张图均返回 200，RGBA 透明背景，alpha 包围盒覆盖整个画布；页面 favicon/apple-touch-icon 也指向 v3。已安装的旧 PWA 需卸载重装刷新图标。
+- 验证与范围：Server **66** 项测试、Plugin loopback **11** 项测试通过；全量 `pnpm -r check` / `pnpm -r test` 均 **exit 0**：Crypto 7、Protocol 234、browser 1、webrtc 62、client-core 41、vscode 13、Server 66、Plugin 492 通过 / 3 跳过，合计 **916 通过 / 3 跳过**。Server 与插件构建通过；生产 Server 已重启，`/health` 正常。Host 插件仍以本地 0.6.3 构建安装，分发给其他 Host 需要后续 0.6.4；仓库改动尚未 commit/push。
+
+2026-12-31 浏览器工作区连接稳定性、PWA 链接入口与静态资源压缩（本轮）：
+
+- 连接：Server BFF 与 Host 插件的浏览器/DSH WebSocket 单帧上限从 2 MiB 提高到 **32 MiB**，Host 侧队列从 8 MiB 提高到 64 MiB；生产 Server 的 `DSH_SERVER_PEER_TIMEOUT_MS` 从 45000 调到 **120000**。此前浏览器工作区停在上传插件包阶段，DSH 主连接曾在 20.5 秒的 6.9MB 包传输期间因 `heartbeat-timeout` 离线；长会话超过 2 MiB 的帧也会触发 1009 断开。修复后生产 Host 保持在线，实测 WebSocket 1 个连接、0 次断开、0 次错误。
+- 6.9MB 包分析：DSH 0.4.0-rc.2 的 Web 页面预加载两个客户端插件组合包。核心 UI 组合包 **57 个模块 / 7,052,073 字节**，主要是 `dsh-client-ui-primitives`（1.50MB）、`dsh-client-ui-conversation`（716KB）、`dsh-cordis-client-runner`（543KB）、`dsh-client-ui-chat`（528KB）、`dsh-client-ui-plugin-manager`（471KB）、`dsh-client-ui-workspace`（291KB）和 `dsh-client-ui-settings-models`（290KB）。第二个组合包 **40 个模块 / 约 4.2MB**，主要是 `dsh-api-remotes`（1.34MB）、`dsh-client-ui-schedule`（630KB）、`dsh-client-ui-trajectory`（381KB）和 `dsh-deepseek-chat-import`（303KB）；我们的 `@blue-soda/dsh-remote` 客户端约占 220KB。两者都是 DSH 前端代码，不是会话历史。会话历史仍由 `history-policy.ts` 按 50/30/20/12/6/3/1 条分页加载，单条加密消息上限 4 MiB。
+- 压缩与缓存：Server 对 `/plugins/`、`/assets/` 等静态资源转发浏览器 `Accept-Encoding`，Host 插件保留该值；文档 HTML 与 API 仍强制 identity 以便注入。实测核心包 **7,052,073 → 1,989,079 字节**（约 32.5s → 8.5s），第二个包 **4,307,190 → 1,034,684 字节**（约 25.0s → 7.5s）。两个包都带 `Cache-Control: public, max-age=31536000, immutable`；持久化浏览器 profile 首次打开 9,291ms、第二次 1,726ms，全新浏览器上下文首次打开 16,051ms，均为 gzip 响应。
+- PWA：无会话的 `/app/remote/` 现在提供 Host 链接/密钥输入框；生产 Playwright 验证了空输入禁用、无效输入提示、粘贴完整 Host 链接后兑换成功并进入“主机”页。manifest 的三个图标均带 `?v=20261231-2` 并返回 `200 image/png`；图标重新由 `dsh-desktop.ico` 生成，普通图标内容占 84%、maskable 占 70%，内容包围盒在 512 画布上中心为 (255.5, 255.5)。已安装的旧 PWA 需要卸载重装才能稳定刷新图标；如果独立运行环境不共享浏览器会话，需要在 PWA 里粘贴一次 Host 链接。
+- 状态流：把 Remote Web 页面内的 `/ds-harness-remote/status.events` 改为相对路径后，代理链路无法在合理时间内返回 SSE 响应头，会占住一个请求。最终改为 Host 插件检测到 `dsh-remote-host-id` 时跳过 EventSource，直接使用 unary `status` 轮询；本地 DSH 页面仍使用 SSE。最终生产检查没有 `status.events` 请求、没有失败请求、没有控制台错误，页面显示“已连接 <Host> Host”。
+- 构建与测试：`pnpm -r check` **exit 0**；`pnpm -r test` **exit 0**：Crypto 7、Protocol 234、browser 1、webrtc 62、client-core 41、vscode 13、Server 64、Plugin **492 通过 / 3 跳过（50 个文件）**。Plugin 本轮新增 `remote-web-headers.test.ts` 3 个用例与状态流关闭流式回退用例 1 个；`werift` 协商用例本轮通过。Server 构建、插件构建与打包、生产 Server 重启与 `/health` 均通过。本轮未重跑本地双实例 smoke。
+- 部署范围：生产 Server 已包含本轮全部 Server 改动（32 MiB WebSocket 单帧、心跳配置、Host 链接表单、图标 v2、静态资源 `Accept-Encoding` 转发）。本机 Desktop profile 已替换为包含 Host 插件改动（32 MiB 单帧、队列 64 MiB、静态资源保留编码、Remote Web 状态轮询）的本地构建，并通过 HMR 重新加载。Host 插件版本仍为 0.6.3，npm 上的 0.6.3 是较早构建；分发给其他 Host 需要后续发布 0.6.4。仓库本轮改动尚未 commit/push。
+
+2026-12-31 浏览器应用图标与手机 PWA 入口（本轮）：
+
+- 图标：使用用户指定的 `/home/sakakibara/Workspace/dsh-desktop/assets/bin/dsh-desktop.ico` 的 256px 画面生成 `apps/server/web/public/icon.png`（256）、`icon-192.png`、`icon-512.png` 与 `icon-maskable-512.png`（80% 安全区、白底）。manifest 与页面 favicon 使用 `?v=20261231` 版本参数；已安装的 PWA 需要卸载重装才能稳定刷新图标。
+- PWA：账户页由 Server 注入 manifest 与 Service Worker 注册，可直接安装；生产验证账户页 HTML 含 manifest 与注册脚本，manifest 中三个图标均返回 `200 image/png`，`navigator.serviceWorker.ready` 的 scope 为 `https://sakakibara.ink:8443/app/remote/` 且已有 controller，favicon 指向 `/icon.png?v=20261231`。Server check / build / 64 个测试通过，生产构建、重启与 `/health` 正常。
+- 手机：用户确认手机端 DSH 已卸载；生产 Server 上手机 Host（Android、0.6.3）离线且没有 `browserAccessHash`，账户的 24 个浏览器会话全部来自桌面 Host。手机现在是纯 PWA 客户端：`/app/remote/` 的 start_url 不带 Host key，必须先用桌面 Host 的长期链接（桌面 DSH 的 Remote 面板中查看二维码/链接）在手机 Chrome 中打开并建立 30 天会话，然后从该账户页安装/打开 PWA；PWA 图标就会是新图标。手机旧 Host 条目属于已卸载的 DSH，可在 Host 管理页删除，避免误点离线条目。手机端 DSH 已不在，因此手机 Host 的浏览器工作区按钮不再适用。
+- 范围：本轮只改 Server 的图标、manifest/favicon 和文档，Host 插件与 npm 0.6.3 包不受影响。生产 Server 已包含改动；仓库 main/tag 仍停在 `a1008e4`，本轮改动尚未 commit/push。
+
 2026-12-31 0.6.3 发布前微调与 npm 打包（本轮）：
 
 - GitHub 胶囊：保留 36px 几何居中，给 Overpass 四个字重增加 `ascent-override:100%`、`descent-override:25%`、`line-gap-override:0%`（与 ICME 2027 一致）。生产 2x 截图实测文字墨迹中心从 61 调到 63（胶囊中心 64），箭头中心 64.5，`安装应用 / GitHub / 主题` 三个控件中心均为 32px。插件弹窗的复制 / 打开 / 重新生成按钮仍为 116×36。

@@ -79,8 +79,18 @@ export class DshWebRemote {
     rejectUnauthorized: !LOOPBACK_HOSTS.has(target.host),
     maxConnections: MAX_DSH_WEB_CONNECTIONS,
     // DSH's native stream mux frames can exceed the preview defaults.
-    maxWsPayload: 2 * 1024 * 1024,
-    maxWsQueueBytes: 8 * 1024 * 1024,
+    maxWsPayload: 32 * 1024 * 1024,
+    maxWsQueueBytes: 64 * 1024 * 1024,
+    // One ws.read must fit the secure RPC message limit (4 MiB). Queueing is
+    // wider, but each Host response carries at most this batch.
+    maxWsReadBytes: 1024 * 1024,
+    // A DSH mux can burst thousands of small frames while a phone drains a
+    // large session. Keep those frames until the browser catches up; the byte
+    // limit above is the memory bound.
+    maxWsQueueMessages: 65_536,
+    // A slow browser can keep the Server busy sending for more than the
+    // preview default of one minute between ws.read calls.
+    idleTimeoutMs: 10 * 60_000,
   })
 
   constructor(private readonly environment: DshWebEnvironment) {}
@@ -108,7 +118,12 @@ export class DshWebRemote {
       const cookie = await this.ensureCookie(target)
       const transformed = {
         ...value,
-        headers: requestHeaders(value.headers, target, cookie),
+        headers: requestHeaders(
+          value.headers,
+          target,
+          cookie,
+          value.op === 'http.open' && isCompressibleAssetPath(value.path),
+        ),
       }
       const result = await this.ensureLoopback(target).call(transformed)
       if (value.op === 'http.open') return stripResponseCookies(result)
@@ -249,17 +264,30 @@ export function requestHeaders(
   headers: Array<[string, string]>,
   target: Pick<Target, 'protocol' | 'authority'>,
   cookie: string,
+  compress = false,
 ): Array<[string, string]> {
   const omitted = new Set(['cookie', 'authorization', 'origin', 'referer', 'accept-encoding', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user'])
   const origin = `${target.protocol}//${target.authority}`
+  // The DSH Web frontend can gzip its large plugin and asset bundles. Keep the
+  // browser's encodings only for those paths; documents and API responses stay
+  // identity so the Server can inspect and rewrite the HTML it proxies.
+  const encoding = compress
+    ? headers.find(([name]) => name.toLowerCase() === 'accept-encoding')?.[1]
+    : undefined
   return [
     ...headers.filter(([name]) => !omitted.has(name.toLowerCase())),
     ['cookie', cookie],
     ['origin', origin],
     ['referer', `${origin}/`],
-    ['accept-encoding', 'identity'],
+    ['accept-encoding', encoding !== undefined && encoding.trim() !== '' ? encoding : 'identity'],
     ['sec-fetch-site', 'same-origin'],
   ]
+}
+
+/** Static asset paths whose response body may stay compressed for the browser. */
+function isCompressibleAssetPath(path: string): boolean {
+  return /^\/(?:assets|plugins)\//.test(path)
+    || /\.(?:js|mjs|css|map|json|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|otf|txt|xml)$/i.test(path)
 }
 
 function stripResponseCookies(result: unknown): unknown {

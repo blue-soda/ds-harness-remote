@@ -33,6 +33,12 @@ export interface LoopbackHostOptions {
   maxWsPayload?: number
   /** Maximum base64 bytes queued for one ws.read response. */
   maxWsQueueBytes?: number
+  /** Maximum base64 bytes returned by one ws.read response. */
+  maxWsReadBytes?: number
+  /** Maximum queued upstream WebSocket messages for one handle. */
+  maxWsQueueMessages?: number
+  /** Close handles with no operation for this long; defaults to one minute. */
+  idleTimeoutMs?: number
 }
 
 function authorityOf(host: string, port: number): string {
@@ -65,6 +71,9 @@ export class LoopbackHost {
   private readonly maxConnections: number
   private readonly maxWsPayload: number
   private readonly maxWsQueueBytes: number
+  private readonly maxWsReadBytes: number
+  private readonly maxWsQueueMessages: number
+  private readonly idleTimeoutMs: number
   constructor(
     getPorts: () => readonly number[],
     private readonly onClose?: () => void,
@@ -77,8 +86,11 @@ export class LoopbackHost {
     this.maxConnections = options.maxConnections ?? LOOPBACK_MAX_CONNECTIONS
     this.maxWsPayload = options.maxWsPayload ?? LOOPBACK_MAX_WS_BYTES
     this.maxWsQueueBytes = options.maxWsQueueBytes ?? 1024 * 1024
+    this.maxWsReadBytes = options.maxWsReadBytes ?? 1024 * 1024
+    this.maxWsQueueMessages = options.maxWsQueueMessages ?? 256
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 60_000
     this.timer = setInterval(() => {
-      for (const [id, handle] of this.handles) if (Date.now() - handle.touched > 60_000) this.close(id)
+      for (const [id, handle] of this.handles) if (Date.now() - handle.touched > this.idleTimeoutMs) this.close(id)
     }, 10_000)
     this.timer.unref()
   }
@@ -208,7 +220,7 @@ export class LoopbackHost {
           })
           let bytes = 0
           const messages: LoopbackWsRead['messages'] = []
-          while (handle.messages.length > 0 && bytes < this.maxWsQueueBytes) {
+          while (handle.messages.length > 0 && bytes < this.maxWsReadBytes) {
             const message = handle.messages.shift()!; bytes += message.data.length; messages.push(message)
           }
           handle.bytes -= bytes
@@ -337,7 +349,7 @@ export class LoopbackHost {
       socket.on('message', (data, binary) => {
         if (handle.closed) return
         const message = { data: Buffer.from(data as Buffer).toString('base64'), binary }
-        if (handle.bytes + message.data.length > this.maxWsQueueBytes || handle.messages.length >= 256) { this.close(value.id, handle); return }
+        if (handle.bytes + message.data.length > this.maxWsQueueBytes || handle.messages.length >= this.maxWsQueueMessages) { this.close(value.id, handle); return }
         handle.messages.push(message); handle.bytes += message.data.length; handle.wake?.()
       })
       socket.on('close', () => { handle.closed = true; handle.wake?.(); reject(new Error('closed')) })

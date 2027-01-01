@@ -22,6 +22,12 @@ export interface StatusStreamOptions<T> {
   url: string
   /** Unary status read used by the fallback path, and by no other path. */
   readStatus: () => Promise<T>
+  /**
+   * Whether the carrier can push status over an event stream. A proxied page
+   * that cannot own the Host-local SSE route sets this to false and reads the
+   * unary status directly.
+   */
+  stream?: boolean
   /** EventSource factory; tests supply a scripted source. */
   createSource?: (url: string) => StatusStreamSource
   pollIntervalMs?: number
@@ -69,6 +75,7 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
   const listeners = new Set<(status: T) => void>()
   const pollIntervalMs = options.pollIntervalMs ?? STATUS_STREAM_POLL_INTERVAL_MS
   const openTimeoutMs = options.openTimeoutMs ?? STATUS_STREAM_OPEN_TIMEOUT_MS
+  const stream = options.stream ?? true
   const createSource = options.createSource
     ?? ((url: string): StatusStreamSource => new EventSource(url))
   let status: T | undefined
@@ -115,6 +122,10 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
   }
 
   const openStream = (): void => {
+    if (!stream) {
+      fallbackToPolling('unsupported')
+      return
+    }
     let opened: StatusStreamSource
     try {
       opened = createSource(options.url)

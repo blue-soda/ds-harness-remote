@@ -298,28 +298,41 @@ export function createRemoteServer(config: Config) {
     const path = requestUrl.pathname
     const search = requestUrl.search
     const method = req.method
-    if (req.headers.origin && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
-    if (req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError('AUTH_INVALID', 403)
+    // An installed PWA launches its start_url from the home screen with
+    // Sec-Fetch-Site: cross-site. A top-level GET of the public landing or
+    // account shell cannot change state, so it must not be rejected as a
+    // cross-site API call. The session cookie is SameSite=Strict and the SPA's
+    // own API calls are same-origin; every non-document request keeps the check.
+    const publicDocument = (method === 'GET' || method === 'HEAD')
+      && isDocumentRequest(req)
+      && (path === '/' || path === '/app' || path === '/app/login'
+        || path === '/app/remote' || path === '/app/remote/')
+    if (!publicDocument) {
+      if (req.headers.origin && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
+      if (req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError('AUTH_INVALID', 403)
+    }
     if (method === 'GET' && (path === REMOTE_WEB_MANIFEST_PATH || path === REMOTE_WEB_SERVICE_WORKER_PATH || path === REMOTE_WEB_REGISTRATION_PATH)) {
       // The account-level PWA assets are public. Keeping them outside the
       // authenticated workspace means the browser can read the manifest and
       // install while the Server login is still outstanding. A worker script
       // must not inherit the Server API's restrictive CSP.
       res.removeHeader('Content-Security-Policy')
-      const body = path === REMOTE_WEB_MANIFEST_PATH
-        ? remoteWebManifest()
+      const isManifest = path === REMOTE_WEB_MANIFEST_PATH
+      const body = isManifest
+        ? remoteWebManifest({ mobile: /Android/i.test(req.headers['user-agent'] ?? '') })
         : path === REMOTE_WEB_SERVICE_WORKER_PATH
           ? REMOTE_WEB_SERVICE_WORKER
           : REMOTE_WEB_REGISTRATION
-      res.setHeader('Content-Type', path === REMOTE_WEB_MANIFEST_PATH
+      res.setHeader('Content-Type', isManifest
         ? 'application/manifest+json; charset=utf-8'
         : 'text/javascript; charset=utf-8')
       res.setHeader('Cache-Control', 'no-cache')
+      if (isManifest) res.setHeader('Vary', 'User-Agent')
       res.end(body)
       return
     }
     const staticAsset = path.startsWith('/assets/') || [
-      '/icon.png', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png',
+      '/icon.png', '/icon-192.png', '/icon-512.png', '/icon-192-safe.png', '/icon-512-safe.png', '/icon-maskable-512.png',
       '/brand-whale.webp', '/landing-atmosphere.webp', '/product-remote.webp',
       '/fonts/overpass-OFL.txt',
     ].includes(path)

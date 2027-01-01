@@ -995,6 +995,57 @@ button, a { -webkit-tap-highlight-color: transparent; }
   line-height: 1.5;
 }
 
+.access-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 24px;
+  text-align: left;
+}
+
+.access-label {
+  color: var(--heading);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.access-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--heading);
+  font: inherit;
+  font-size: 15px;
+  outline: none;
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.access-input::placeholder { color: var(--muted); opacity: .7; }
+
+.access-input:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
+}
+
+.access-input:disabled { opacity: .6; }
+
+.access-submit {
+  width: 100%;
+  height: 44px;
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.access-content .access-hint {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .dialog-backdrop {
   position: fixed;
   inset: 0;

@@ -94,6 +94,25 @@ describe('browser status feed', () => {
     expect(seen).toEqual([{ mode: 'remote', seq: 1 }, { mode: 'remote', seq: 2 }])
   })
 
+  it('polls the unary status directly when streaming is turned off', async () => {
+    vi.useFakeTimers()
+    let status: FakeStatus = { mode: 'remote', seq: 1 }
+    const { feed, sources, readStatus } = stubFeed(async () => status, { stream: false })
+    const seen: FakeStatus[] = []
+
+    feed.subscribe(next => seen.push(next))
+    await flush()
+
+    expect(sources.urls).toHaveLength(0)
+    expect(readStatus).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual([{ mode: 'remote', seq: 1 }])
+
+    status = { mode: 'remote', seq: 2 }
+    await vi.advanceTimersByTimeAsync(100)
+    expect(readStatus).toHaveBeenCalledTimes(2)
+    expect(seen).toEqual([{ mode: 'remote', seq: 1 }, { mode: 'remote', seq: 2 }])
+  })
+
   it('keeps the last status while the fallback read fails', async () => {
     vi.useFakeTimers()
     const { feed, sources } = stubFeed(async () => { throw new Error('control route down') })
