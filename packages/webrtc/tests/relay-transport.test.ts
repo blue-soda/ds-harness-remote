@@ -319,6 +319,50 @@ describe('AdaptiveTransport capability negotiation', () => {
     await expect(connecting).rejects.toThrow('No negotiated transport is available')
   })
 
+  it('skips WebRTC when the Server accepted only Relay for this attempt', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const connectRtc = vi.spyOn(RtcDataChannelTransport.prototype, 'connect').mockResolvedValue()
+    const transport = createAdaptiveTransport()
+    const connecting = transport.connect()
+    const socket = FakeWebSocket.latest!
+    socket.open()
+    socket.receive(helloAck({ capabilities: ['transport.lan', 'transport.p2p', 'transport.relay'] }))
+    await Promise.resolve()
+    socket.receive(createControlFrame('connect.accepted', {
+      connectionId: 'connection-1',
+      transports: ['relay'],
+      availableTransports: ['lan', 'p2p', 'relay'],
+    }))
+    await connecting
+    expect(connectRtc).not.toHaveBeenCalled()
+    expect(lastSentPayload(socket, 'transport.selected')).toMatchObject({ transport: 'relay' })
+    await expect(transport.connectionDetails()).resolves.toMatchObject({
+      negotiatedCapabilities: ['transport.lan', 'transport.p2p', 'transport.relay'],
+    })
+  })
+
+  it('removes transports the target Host did not negotiate', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const connectRtc = vi.spyOn(RtcDataChannelTransport.prototype, 'connect').mockResolvedValue()
+    const transport = createAdaptiveTransport()
+    const connecting = transport.connect()
+    const socket = FakeWebSocket.latest!
+    socket.open()
+    socket.receive(helloAck({ capabilities: ['transport.lan', 'transport.p2p', 'transport.relay'] }))
+    await Promise.resolve()
+    socket.receive(createControlFrame('connect.accepted', {
+      connectionId: 'connection-1',
+      transports: ['relay'],
+      availableTransports: ['relay'],
+    }))
+    await connecting
+    expect(connectRtc).not.toHaveBeenCalled()
+    expect(lastSentPayload(socket, 'transport.selected')).toMatchObject({ transport: 'relay' })
+    await expect(transport.connectionDetails()).resolves.toMatchObject({
+      negotiatedCapabilities: ['transport.relay'],
+    })
+  })
+
   it('enforces the negotiated Control limit on incoming frames', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket)
     const transport = createAdaptiveTransport()

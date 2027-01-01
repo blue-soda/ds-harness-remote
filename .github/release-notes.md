@@ -1,17 +1,19 @@
-## Remote 0.6.5 · 浏览器、PWA 与 DSH 工作区一致性
+## Remote 0.6.6 · 真正的 P2P 与浏览器工作区连接状态
 
-- 选择 Host A 后，即使 A 的 Remote 面板切换到 B，浏览器和 PWA 仍访问 A。面板断开连接不再中断其他设备对 A 的访问。
-- 重新生成、撤销或再次兑换链接时，Server 同步断开被替换会话在各 Host 上的 WebSocket。单个请求超时只清理该请求。
-- Server 和 Host 协商双向分片，支持最多 32 MiB 的 WebSocket 消息；Host 插件版本变化后会重新协商。连续小消息合并发送，队列按连接及进程限流。
-- 静态资源和已知长度的大文件上传按最多 512 KiB 合并传输。浏览器工作区前台每 6 秒读取状态，后台暂停，返回前台立即刷新。
+- 自托管 Server 默认启用 WebRTC signaling，按 Client 请求、Server 支持与 Host 能力协商本次可用的 LAN/P2P/TURN 传输。只走 Relay 的旧 Client 保持原有行为。
+- 新增 `DSH_SERVER_WEBRTC=off`、`DSH_SERVER_STUN_URLS`、`DSH_SERVER_TURN_URLS`、`DSH_SERVER_TURN_USERNAME`、`DSH_SERVER_TURN_CREDENTIAL`、`DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS`。TURN 仅在配置了 `turn:`/`turns:` URL 时启用。
+- `connect.accepted` 携带 `transports` 与 `availableTransports`。Client 会跳过 Host 不支持或本次未请求的路径；已回退到 Relay 时不再重复建链；direct 失败后只有在链路确实协商了 TURN 时才继续尝试 TURN。
+- Server 的浏览器桥不再强制 Relay：它会加载 werift 并尝试 P2P，不可用时回退 Relay。链路意外断开后的恢复先用 Relay，下一次新建连接再尝试 P2P。
+- 浏览器工作区顶部显示连接状态：`LAN`、`P2P`、`TURN`、`Relay`、连接中/重连中/离线，并可展开查看线路、WebRTC 与字节计数。浏览器仍通过 HTTPS/WSS 连接 Server；P2P 是 Server 到 Host 的桥接链路，DSH Client 的 P2P 则是 Client 到 Host 的连接。
 
-升级命令：`dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.5`。桌面版把 `--profile web` 换成 `--profile desktop`，安装后重启对应的 DSH 实例。请同时更新自部署 Server 和 Host 插件。旧版 Host 可继续使用原有传输方式，但不支持新的分片协议。
+升级命令：`dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.6`。桌面版把 `--profile web` 换成 `--profile desktop`，安装后重启对应的 DSH 实例。**请同时更新自部署 Server 和 Host 插件**；npm 包只包含插件，只更新插件无法启用 P2P。网络切换时的安全行为是关闭受影响的连接、快速用 Relay 重建安全通道后由 UI 重新打开 stream，不会在旧连接上静默改道或重放结果未知的操作。
 
-## Remote 0.6.5 · Browser and PWA workspaces
+## Remote 0.6.6 · Working P2P and browser-workspace connection status
 
-- Browser tabs and PWAs stay on the selected Host when its own Remote panel connects to another device or disconnects.
-- Rotating or revoking a link, or redeeming it again, closes the replaced session's active WebSockets across Hosts. A single RPC timeout leaves unrelated requests connected.
-- Updated Servers and Hosts negotiate fragmentation for WebSocket messages up to 32 MiB and re-negotiate it when the Host plugin version changes, batch small writes and bound queues. Static assets and large known-length uploads use batches up to 512 KiB.
-- Browser status checks pause in hidden tabs and resume on return.
+- The self-hosted Server enables WebRTC signaling by default and negotiates the intersection of Client-requested, Server-supported and Host-advertised transports. Older Clients that advertise only Relay keep the relay-only behavior.
+- New `DSH_SERVER_WEBRTC=off`, `DSH_SERVER_STUN_URLS`, `DSH_SERVER_TURN_URLS`, `DSH_SERVER_TURN_USERNAME`, `DSH_SERVER_TURN_CREDENTIAL` and `DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS`. TURN is enabled only when a `turn:`/`turns:` URL is configured.
+- `connect.accepted` carries `transports` and `availableTransports`. Clients skip paths the Host did not advertise or this attempt did not request, keep an established Relay fallback instead of rebuilding it, and try TURN after a direct failure only when the link negotiated TURN.
+- The Server's browser bridge no longer forces Relay: it loads werift and attempts P2P, falling back to Relay when unavailable. After an unexpected close, recovery uses Relay first and P2P is retried on the next fresh connection.
+- The browser workspace shows connection status at the top: `LAN`, `P2P`, `TURN`, `Relay`, connecting/reconnecting/offline, with an expandable route and WebRTC details plus byte counts. The browser still reaches the Server over HTTPS/WSS; P2P applies to the Server-to-Host bridge, while a DSH Client's P2P is its own Client-to-Host link.
 
-Upgrade both the self-hosted Server and the Host plugin to enable the new transport. For Desktop, use `dsh plugin --profile desktop add -w @blue-soda/dsh-remote@0.6.5`; for Web, use `dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.5`. Restart the affected DSH instance. Older Hosts retain the original message limits.
+Upgrade both the self-hosted Server and the Host plugin to enable P2P. For Desktop, use `dsh plugin --profile desktop add -w @blue-soda/dsh-remote@0.6.6`; for Web, use `dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.6`. Restart the affected DSH instance. The npm package contains only the plugin. On network changes, the safe behavior is to close the affected connection, quickly rebuild the secure channel over Relay and let the UI reopen streams; it never silently switches an existing Noise connection or replays a mutation with an unknown result.

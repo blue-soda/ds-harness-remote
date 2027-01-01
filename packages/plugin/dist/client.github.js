@@ -148,8 +148,45 @@
   var clientModuleId = "@blue-soda/dsh-remote", pendingWorkspaceSelectionKey = "dsh-remote:pending-workspace-selection", deepSeekWorkspaceIcon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAACVBMVEUAAADy8vXx8fUsA3vyAAAAAXRSTlMAQObYZgAAAOxJREFUWMPtlsEOwyAMQxP+/6OnTZMGxHGcot3wDYgfhkJbs6urprzveGtu9d1NgEdto8w93GuA7zPS2RFg7ynsCOAokbtAmLr2YaeKgJ6fxpT8jCAC0qSqPyNoO5DXdvyouj4ClFAdYaDxK09uiBDCIYBf6CxLesnR0uF2pG+JmhCqrUb0AOvjjoQaYDTCEAAgMg5grhAeAQIB+/M15IcKlnUIp4CkTCd0AKb4zVsRSJVGYEVzT0agK107IMGMEurvromEpaX4wzk/IKw378kq4LafED6Oowxfk7AP2q8W16EdM3p29Eyvrv6vF0WIBfBziKyCAAAAAElFTkSuQmCC", gptWorkspaceIcon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAclBMVEX////v7+++wMf////s7O3k5OTExcrX2Ny6vMTv8PPW19yXmqRqboJmaHd3eoaqrLPs7fGMjpfb3eKlpq1eYXOxs7pWWWd+gY5HSVdRVGVub3k+QU74+Pg4OkcvMT1ISlUoKjUiIy4fICueoKkaGyUSFB21Bp+qAAAAAXRSTlMAQObYZgAABChJREFUWMPtl916qjoQhlsdEwIECEgMYCBxx/u/xT1DrFUL1LO1DtY8LSLJvPnmB4gfH//sr7TPDfvdebf/xXZbkE/4zZ0MVhGHd9zJDsv+7F3//Z69tT5wljAu3tXw+TIlzXKJlhflYmJ+5uF5WpWhb54X+C/zZCmT2wJA4dJZwus0UYjIGqWyMhVbEp4yKNRRqlv0opW5PJLJ4rFJXvP4JKDRMqturBZjkMVJFYjR6iHQDQDI4+k2k51wZbWrqwp4mR/1CVYATyko9TFGxBUqL5IvMbXSWt0T8bkGgFLqgqZBI/Uxbx5UAxLaNcCNLBpttM7wbCc1pmJOpWAsDtey68UaQMyrFgb9uxLPjqg3+nGluyKN0XUdWw0BJ0NvTFFqgzpr9J+Dh4w0Ga1qkqBNswagxdRgFPAbgHRQG5jumGWyMxrTIaRRa4AzFs0YrNMXgI4MJWnsKYFhGNMnIh/mBOPsV8CZBFjN9w8ArowxnZzDr5IcvxTaKpxJCVsoI3SWysz1UM4AqQdzlCgho1IKrK+x1mKFzisANtgEU8E7GwHDgOqxe4w9tnM166wbaA2xBMBLrTWcAGYGdCiYVUJUrMCF+7l6gklrW1RwPi8ByjuActANqhKzVWoYrFGcCFzbDgNaBrTWpncFQMcI2DfWoAiDqRCiHcYM/ZdCEKkZqfR8spj4F0CiJjv2gHL6URNoCQDaYacL6O1oFDO2eQDUFP7AKdCRdC4CRDZaNifbjA41l/uYb/SZMAFNTBGzY7sG4J2jTsJgToOzIzXF3HZqBpSOAGduXbkGEKV1OqVGqRJpRxtvwbSw5IqAiUJItwBCOT9R32FCGo3nCkAN3t0UTBRC6zDONcBeOee9pr4T+ASbnDOdc5OmtREwEEB5w8Wqgt4bOV5c7Lt9iiK8zdP/IsBbutUGX4gNwEVCqd3FUt/xYnRWt7BvPBYQjwjAGXa3ASguHVAZ/WXKlA3eZDX1wRegFsr7E2wAlB9xFbx/7MV70kFT8aqNgLL3F8nFBmA3hrn/IJHjKJOK2oj1WI4Z4FzwN/81AOhgYD6v2xbIvaZIurLC9AfvB1WLTYAoXejF1xeBL5cpBIyEbmxkZymIXwDQh1BAfOrhI1lfwtgz8tozF5T4ttf3+32AyxC6klwAgw/YVTHpoK82xYt3wLP/Bw4AAI4D7/01TLKXBj9NEz2wEuGiKpoy68S/FwCLMQAZ3gXhihaCa25vQo6RyToOz9PE6wYjJgGi1YnqZX8qMIK+TDlnargGzSv4NvFjlwXf/nfLLMrAB4O/Xl3BH0d+RIASFgDA8IYMIXgr2+cBsbDdPSwAAHjSZFmb3txETCKIxc0uWwI8rxsLJcTiVndNwyMgKljbbNN2/zcEAja2+4RgIDYN2Bu/WtAOaEodnu2dnzz/7I/Y/w/LaEcX/MdfAAAAAElFTkSuQmCC";
   function remoteBrowserContext() {
     if (typeof document > "u") return;
-    let read = (name) => document.querySelector(`meta[name="${name}"]`)?.getAttribute("content")?.trim() ?? "", hostId = read("dsh-remote-host-id"), hostName = read("dsh-remote-host-name");
-    return hostId === "" || hostName === "" ? void 0 : { hostId, hostName };
+    let read = (name) => document.querySelector(`meta[name="${name}"]`)?.getAttribute("content")?.trim() ?? "", hostId = read("dsh-remote-host-id"), hostName = read("dsh-remote-host-name"), linkStatusUrl = read("dsh-remote-link-status");
+    return hostId === "" || hostName === "" ? void 0 : { hostId, hostName, ...linkStatusUrl === "" ? {} : { linkStatusUrl } };
+  }
+  function offlineBrowserLinkStatus(context) {
+    return {
+      state: "offline",
+      mode: "Disconnected",
+      preferredTransports: [],
+      host: { deviceId: context.hostId, name: context.hostName }
+    };
+  }
+  function isRemoteBrowserLinkStatus(value) {
+    if (typeof value != "object" || value === null) return !1;
+    let record = value;
+    if (record.state !== "connecting" && record.state !== "connected" && record.state !== "reconnecting" && record.state !== "offline" || record.mode !== "LAN" && record.mode !== "P2P" && record.mode !== "TURN" && record.mode !== "Relay" && record.mode !== "Disconnected" || !Array.isArray(record.preferredTransports)) return !1;
+    let host = record.host;
+    return typeof host == "object" && host !== null && typeof host.deviceId == "string" && typeof host.name == "string";
+  }
+  function createBrowserLinkFeed(url, context) {
+    return createStatusFeed({
+      url: "",
+      stream: !1,
+      visibility: document,
+      pollIntervalMs: 4e3,
+      readStatus: async () => {
+        try {
+          let response = await fetch(url, {
+            headers: { accept: "application/json" },
+            credentials: "same-origin",
+            cache: "no-store"
+          });
+          if (!response.ok) return offlineBrowserLinkStatus(context);
+          let payload = await response.json();
+          return isRemoteBrowserLinkStatus(payload) ? payload : offlineBrowserLinkStatus(context);
+        } catch {
+          return offlineBrowserLinkStatus(context);
+        }
+      }
+    });
   }
   function storedWorkspaceSelection() {
     let raw = window.sessionStorage.getItem(pendingWorkspaceSelectionKey);
@@ -308,6 +345,11 @@
     remoteWebRotate: "Regenerate",
     remoteWebRotateConfirm: "Old links stop working.",
     remoteWebCopyFailed: "Could not copy the link.",
+    browserLinkServer: "Remote Server link",
+    browserLinkServerDetail: "The browser reaches the Remote Server over HTTPS.",
+    browserLinkShortEncrypted: "Server \u2194 Host encrypted",
+    browserLinkEncrypted: "The browser reaches the Remote Server over HTTPS; the Server-to-Host leg keeps application data end-to-end encrypted.",
+    browserBridgeControl: "Server \u2194 Host control",
     browserWorkspaceConnected: "Connected to {name} Host",
     chooseHost: "Host",
     chooseDirectory: "Working directory",
@@ -595,6 +637,11 @@
     remoteWebRotate: "\u91CD\u65B0\u751F\u6210",
     remoteWebRotateConfirm: "\u65E7\u94FE\u63A5\u5C06\u5931\u6548\u3002",
     remoteWebCopyFailed: "\u590D\u5236\u94FE\u63A5\u5931\u8D25\u3002",
+    browserLinkServer: "Remote Server \u8FDE\u63A5",
+    browserLinkServerDetail: "\u6D4F\u89C8\u5668\u901A\u8FC7 HTTPS \u8FDE\u63A5 Remote Server\u3002",
+    browserLinkShortEncrypted: "Server \u2194 Host \u52A0\u5BC6",
+    browserLinkEncrypted: "\u6D4F\u89C8\u5668\u901A\u8FC7 HTTPS \u8FDE\u63A5 Remote Server\uFF1BServer \u5230 Host \u7684\u7EBF\u8DEF\u4FDD\u6301\u4E1A\u52A1\u6570\u636E\u7AEF\u5230\u7AEF\u52A0\u5BC6\u3002",
+    browserBridgeControl: "Server \u2194 Host \u63A7\u5236\u901A\u9053",
     browserWorkspaceConnected: "\u5DF2\u8FDE\u63A5 {name} Host",
     chooseHost: "\u4E3B\u673A",
     chooseDirectory: "\u5DE5\u4F5C\u76EE\u5F55",
@@ -2717,6 +2764,141 @@
           )) : null
         );
       }
+      function RemoteBrowserLinkHeader(props) {
+        let { t } = props, status = React.useSyncExternalStore(
+          props.browserLinkFeed.subscribe,
+          props.browserLinkFeed.getSnapshot,
+          props.browserLinkFeed.getSnapshot
+        ), [routeOpen, setRouteOpen] = React.useState(!1);
+        if (React.useEffect(() => {
+          if (!routeOpen) return;
+          let closeOnEscape = (event) => {
+            event.key === "Escape" && setRouteOpen(!1);
+          };
+          return document.addEventListener("keydown", closeOnEscape), () => document.removeEventListener("keydown", closeOnEscape);
+        }, [routeOpen]), status === void 0) return null;
+        let transport = status.mode, networkOnline = status.state === "connected" && transport !== "Disconnected", reconnecting = status.state === "connecting" || status.state === "reconnecting", networkLabel = t(transport === "P2P" ? "remoteNetworkP2p" : transport === "TURN" ? "remoteNetworkTurn" : transport === "Relay" ? "remoteNetworkRelay" : transport === "LAN" ? "remoteNetworkLan" : "remoteNetworkOffline"), routeVia = t(transport === "P2P" ? "connectionRouteP2p" : transport === "TURN" ? "connectionRouteTurn" : transport === "Relay" ? "connectionRouteRelay" : "connectionRouteLan"), routeViaDetail = t(transport === "P2P" ? "connectionRouteP2pDetail" : transport === "TURN" ? "connectionRouteTurnDetail" : transport === "Relay" ? "connectionRouteRelayDetail" : "connectionRouteLanDetail"), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label, value, mono = !1) => React.createElement(
+          "div",
+          null,
+          React.createElement("dt", null, label),
+          React.createElement("dd", { className: mono ? "isMono" : void 0, title: mono ? value : void 0 }, value)
+        ), controlStateLabel = status.controlChannelState === "connecting" ? t("controlStateConnecting") : status.controlChannelState === "open" ? t("controlStateOpen") : status.controlChannelState === "closing" ? t("controlStateClosing") : status.controlChannelState === "closed" ? t("controlStateClosed") : t("notProvided"), host = status.host, preferred = status.preferredTransports.length === 0 ? t("notProvided") : status.preferredTransports.map((value) => transportLabel(value, t)).join(" \u2192 "), webRtc = status.webRtc;
+        return React.createElement(
+          "div",
+          {
+            className: "dshRemoteSessionHeader",
+            role: "status",
+            "data-connection-mode": transport
+          },
+          React.createElement("svg", {
+            viewBox: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            strokeWidth: 1.7,
+            strokeLinecap: "round",
+            strokeLinejoin: "round",
+            "aria-hidden": !0
+          }, React.createElement("rect", { x: 3, y: 4, width: 18, height: 13, rx: 2 }), React.createElement("path", { d: "M8 21h8M12 17v4" })),
+          React.createElement("span", { className: "dshRemoteModePrefix" }, t("remoteWebTitle")),
+          React.createElement("span", { className: "dshRemoteSessionTarget" }, host.name || props.hostName),
+          React.createElement(
+            "button",
+            {
+              type: "button",
+              className: `dshRemoteNetwork${reconnecting ? " isReconnecting" : networkOnline ? " isOnline" : " isOffline"}`,
+              title: t("connectionRouteTitle"),
+              disabled: reconnecting ? !1 : !networkOnline,
+              "aria-haspopup": "dialog",
+              "aria-expanded": routeOpen,
+              onClick: () => setRouteOpen((value) => !value)
+            },
+            React.createElement("i", { "aria-hidden": !0 }),
+            reconnecting ? t(status.state === "connecting" ? "connecting" : "reconnecting") : networkLabel
+          ),
+          networkOnline ? React.createElement("span", { className: "dshRemoteEncrypted" }, t("browserLinkShortEncrypted")) : null,
+          routeOpen ? React.createElement("div", {
+            className: "dshRemoteRouteBackdrop",
+            role: "presentation",
+            onMouseDown: (event) => {
+              event.target === event.currentTarget && setRouteOpen(!1);
+            }
+          }, React.createElement(
+            "section",
+            {
+              className: "dshRemoteRoutePanel",
+              role: "dialog",
+              "aria-label": t("connectionRouteTitle")
+            },
+            React.createElement(
+              "header",
+              null,
+              React.createElement("strong", null, t("connectionRouteTitle")),
+              React.createElement("button", { type: "button", "aria-label": t("close"), onClick: () => setRouteOpen(!1) }, "\xD7")
+            ),
+            React.createElement(
+              "ol",
+              null,
+              React.createElement(
+                "li",
+                null,
+                React.createElement("small", null, t("connectionRouteFrom")),
+                React.createElement("strong", null, t("connectionRouteCurrentDevice")),
+                React.createElement("span", null, t("browserLinkServerDetail"))
+              ),
+              React.createElement(
+                "li",
+                null,
+                React.createElement("small", null, t("connectionRouteVia")),
+                React.createElement("strong", null, routeVia),
+                React.createElement("span", null, routeViaDetail)
+              ),
+              React.createElement(
+                "li",
+                null,
+                React.createElement("small", null, t("connectionRouteTo")),
+                React.createElement("strong", null, host.name || props.hostName),
+                React.createElement("span", null, `${host.platform === void 0 || host.platform === "" ? "" : `${host.platform} \xB7 `}${shortDeviceId(host.deviceId)}`)
+              )
+            ),
+            React.createElement(
+              "section",
+              { className: "dshRemoteRouteSection" },
+              React.createElement("h3", null, t("connectionDetailsConnection")),
+              React.createElement(
+                "dl",
+                null,
+                fact(t("connectionId"), detailValue(status.connectionId), !0),
+                fact(t("connectedAt"), status.connectedAt === void 0 ? t("notProvided") : formatLocalTime(status.connectedAt)),
+                fact(t("preferredTransports"), preferred),
+                fact(t("browserLinkServer"), window.location.origin, !0),
+                fact(t("browserBridgeControl"), controlStateLabel)
+              )
+            ),
+            webRtc === void 0 ? null : React.createElement(
+              "section",
+              { className: "dshRemoteRouteSection" },
+              React.createElement("h3", null, t("connectionDetailsWebRtc")),
+              React.createElement(
+                "dl",
+                null,
+                fact(t("peerState"), `${webRtc.connectionState} \xB7 ICE ${webRtc.iceConnectionState}`),
+                fact(t("dataChannel"), detailValue(webRtc.dataChannelState)),
+                fact(t("localCandidate"), candidateLabel(webRtc.localCandidateType)),
+                fact(t("remoteCandidate"), candidateLabel(webRtc.remoteCandidateType)),
+                fact(t("localAddress"), detailValue(webRtc.localAddress), !0),
+                fact(t("remoteAddress"), detailValue(webRtc.remoteAddress), !0),
+                fact(t("networkProtocol"), detailValue(webRtc.protocol?.toUpperCase())),
+                fact(t("relayProtocol"), detailValue(webRtc.relayProtocol?.toUpperCase())),
+                fact(t("roundTripTime"), webRtc.currentRoundTripTimeMs === void 0 ? t("notProvided") : `${webRtc.currentRoundTripTimeMs.toLocaleString()} ms`),
+                fact(t("availableBitrate"), webRtc.availableOutgoingBitrate === void 0 ? t("notProvided") : formatBitrate(webRtc.availableOutgoingBitrate)),
+                fact(t("bytesSent"), webRtc.bytesSent === void 0 ? t("notProvided") : formatByteSize(webRtc.bytesSent)),
+                fact(t("bytesReceived"), webRtc.bytesReceived === void 0 ? t("notProvided") : formatByteSize(webRtc.bytesReceived))
+              )
+            ),
+            React.createElement("p", null, t("browserLinkEncrypted"))
+          )) : null
+        );
+      }
       function hideLocalSessionActions() {
         let selector = 'button,a,[role="button"]', hiddenAttribute = "data-dsh-remote-hidden-action", localAction = /(?:open|打开).{0,12}vs\s*code|vs\s*code.{0,12}(?:open|打开)|session\s*logs?|download.{0,12}session\s*logs?|会话日志|下载.{0,8}日志/i, inspect = (root) => {
           let candidates = root instanceof Element && root.matches(selector) ? [root, ...Array.from(root.querySelectorAll(selector))] : Array.from(root.querySelectorAll(selector));
@@ -2864,6 +3046,8 @@
           }
         });
         ctx.effect(() => () => statusFeed.close(), "ds-harness-remote: status stream");
+        let browserContext = remoteWeb ? remoteBrowserContext() : void 0, browserLinkUrl = browserContext?.linkStatusUrl, browserLinkFeed = browserContext !== void 0 && browserLinkUrl !== void 0 ? createBrowserLinkFeed(browserLinkUrl, browserContext) : void 0;
+        ctx.effect(() => () => browserLinkFeed?.close(), "ds-harness-remote: browser link status");
         let firstSnapshot = !0, wasRemoteView = !1, wasFallenBack = !1, sawFallback = !1, wasReconnecting = !1, lastFallbackReloadAt = 0, lastRecoveryReloadAt = 0, unsubscribeReconnectRefresh = statusFeed.subscribe(() => {
           let current = statusFeed.getSnapshot();
           if (current === void 0) return;
@@ -2923,7 +3107,13 @@
           order: 20,
           locale: localeNamespace,
           inject: () => ({ control, statusFeed })
-        }, RemoteSessionHeaderAction)), ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({
+        }, RemoteSessionHeaderAction)), browserLinkFeed !== void 0 && browserContext !== void 0 && ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+          name: "shell.overlay",
+          id: "ds-harness-remote-browser-link",
+          order: 21,
+          locale: localeNamespace,
+          inject: () => ({ browserLinkFeed, hostName: browserContext.hostName, hostId: browserContext.hostId })
+        }, RemoteBrowserLinkHeader)), ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({
           name: "sidebar.footer.action",
           id: "ds-harness-remote-workspace",
           order: -20,

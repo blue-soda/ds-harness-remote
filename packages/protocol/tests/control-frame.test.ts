@@ -219,6 +219,28 @@ describe('connect.incoming payload validation', () => {
   })
 })
 
+describe('connect.accepted payload validation', () => {
+  it('accepts the Server-negotiated transport hints', () => {
+    const frame = makeFrame('connect.accepted', {
+      connectionId: 'conn-1',
+      transports: ['p2p', 'relay'],
+      availableTransports: ['lan', 'p2p', 'relay'],
+    })
+    expect(parseControlFrame(frame)).toMatchObject({
+      type: 'connect.accepted',
+      payload: {
+        connectionId: 'conn-1',
+        transports: ['p2p', 'relay'],
+        availableTransports: ['lan', 'p2p', 'relay'],
+      },
+    })
+  })
+
+  it('keeps a bare connect.accepted from older Servers valid', () => {
+    expect(parseControlFrame(makeFrame('connect.accepted', { connectionId: 'conn-1' }))).toBeDefined()
+  })
+})
+
 describe('relay payload validation', () => {
   const valid: RelayPayload = {
     connectionId: 'conn-1',

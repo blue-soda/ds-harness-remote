@@ -35,6 +35,7 @@ describe('account-level Remote Web PWA', () => {
     const injected = injectRemoteWebHtml(page, { hostId: 'host-1', hostName: 'Work & Desk' })
     expect(injected).toContain('<meta name="dsh-remote-host-id" content="host-1">')
     expect(injected).toContain('<meta name="dsh-remote-host-name" content="Work &amp; Desk">')
+    expect(injected).toContain('<meta name="dsh-remote-link-status" content="/app/remote/host-1/__dsh_remote_link__">')
     expect(injected).toContain('<div id="root"></div>')
   })
 

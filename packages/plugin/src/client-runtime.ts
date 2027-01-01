@@ -2226,7 +2226,7 @@ export class ClientModeRuntime {
           onWebRtcFallback: (error, diagnostics) => {
             webRtcFallback = true
             this.logger.warn(attempt === 'direct'
-              ? 'remote Harness direct WebRTC failed; trying TURN'
+              ? 'remote Harness direct WebRTC failed; falling back'
               : 'remote Harness TURN WebRTC failed; using relay', {
               targetDeviceId: shortId(target.deviceId),
               attempt,
@@ -2258,14 +2258,27 @@ export class ClientModeRuntime {
           stopProgressTimer()
         }
         if (attempt === 'relay' || !webRtcFallback) break
-        await client.close()
-        client = undefined
-        transport = undefined
         if (attempt === 'turn') {
-          this.logger.info('remote Harness relay fallback re-established', {
+          // The TURN attempt has already fallen back to Relay inside this
+          // AdaptiveTransport. Keep that connection instead of opening another
+          // Relay link just to repeat the same result.
+          break
+        }
+        if (attempt === 'direct') {
+          const details = await transport.connectionDetails().catch(() => undefined)
+          if (details?.negotiatedCapabilities.includes('transport.turn') !== true) {
+            // The Server/Host did not negotiate TURN. The direct attempt is
+            // already on Relay, so closing it only adds latency and a second
+            // handshake; keep the fallback connection.
+            break
+          }
+          this.logger.info('remote Harness direct WebRTC failed; trying TURN', {
             targetDeviceId: shortId(target.deviceId),
           })
         }
+        await client.close()
+        client = undefined
+        transport = undefined
       }
       if (client === undefined || transport === undefined) {
         throw new ClientModeError('CONNECTION_FAILED', 'Unable to establish a remote transport.', true)

@@ -1,6 +1,6 @@
 # 浏览器工作区（账号级 PWA）
 
-状态：0.6.3 起，本仓库的移动端入口是账号级浏览器工作区；仓库内的 Android Client 已删除。浏览器工作区不是一套新的会话 UI，而是把所选 Host 自己的 DeepSeek Harness Web 前端经端到端加密 Relay 带到浏览器。
+状态：0.6.3 起，本仓库的移动端入口是账号级浏览器工作区；仓库内的 Android Client 已删除。浏览器工作区不是一套新的会话 UI，而是把所选 Host 自己的 DeepSeek Harness Web 前端经端到端加密通道带到浏览器。Server 到 Host 的链路优先 WebRTC LAN/P2P/TURN，失败时自动回退 Relay。
 
 ## 1. 入口与使用
 
@@ -14,7 +14,7 @@ https://<server>/app/remote/#key=<Host 本地密钥>
 - 兑换成功后浏览器保留 `#key` 片段，因此同一个链接可以收藏、再次打开或重复使用；每次打开都会刷新浏览器会话。
 - 页面可安装为 PWA。安装后的 `start_url` 与 `scope` 都是 `/app/remote/`，可以在同一账号的 Host 之间切换；PWA 启动时不带片段，凭 30 天会话进入。独立运行环境的存储如果与浏览器不共享，PWA 会在同一页面要求粘贴一次 Host 链接；会话过期后重新粘贴即可。
 - 选择在线 Host 后进入 `/app/remote/<hostId>/`，加载该 Host 自己的 DSH Web UI。
-- BFF 会把 Host 身份写入被代理 DSH 页面的 meta（`dsh-remote-host-id`、`dsh-remote-host-name`）。Host 插件读取它后，Remote 状态显示“已连接 <Host> Host”，并隐藏其他 Host 的列表与入口，不能从该页面再连接别的 Host。
+- BFF 会把 Host 身份与链路状态端点写入被代理 DSH 页面的 meta（`dsh-remote-host-id`、`dsh-remote-host-name`、`dsh-remote-link-status`）。Host 插件读取它后，Remote 状态显示“已连接 <Host> Host”，并隐藏其他 Host 的列表与入口，不能从该页面再连接别的 Host；顶部另有与 DSH Client 一致的连接模式状态。
 - 离线、DSH Web 不可用、DSH Web 拒绝认证或桥接失败时，BFF 返回独立的说明页；Host 不在线时不会使用旧缓存冒充工作区。
 
 PWA 资产由 Server 提供：
@@ -67,7 +67,7 @@ Server 为每个 `(账号, Host)` 维护一个隐藏的 `Remote Web` 客户端�
 
 - 身份文件是数据文件旁的 `remote-web-identities.json`，权限 `0600`，保存 Server 侧 X25519 私钥；私钥不通过 HTTP 暴露。
 - 该身份以 `managed: "remote-web"` 注册到账号的设备命名空间，普通设备列表会隐藏它，但 Host 仍能解析并校验它。
-- Server 以这个身份、强制 Relay，与 Host 建立现有 Noise 加密通道；浏览器只持有 Server 登录 Cookie。
+- Server 以这个身份与 Host 建立现有 Noise 加密通道；Server 0.6.6 起默认按 `LAN → P2P → TURN → Relay` 尝试 WebRTC，运行时不可用或失败时回退 Relay；浏览器只持有 Server 登录 Cookie。
 - 浏览器请求由 Server BFF 转发到 Host；Host 插件通过 DSH 的 `webserver/entry-url` 事件取得本机 DSH Web 启动 token，在 Host 内换取 DSH 浏览器 Cookie，再以 loopback `Origin` 请求本机 DSH Web。Server 不接收 DSH 启动 token 或 Cookie。
 - 转发到浏览器前，Host 会移除 DSH 响应的 `Set-Cookie`；浏览器 Cookie、Authorization、Origin、Referer 和 fetch 元数据不会作为上游身份凭据发往 Host。
 - 0.6.5 起，Host 通过请求上下文和 DSH 已认证的 WebSocket Peer 区分隧道请求。浏览器选择 A 时，工作区 RPC 和流始终由 A 的本地 Gateway 处理，即使 A 的面板正连接 B。Relay 按账号、设备及连接角色清理链路。单次 RPC 超时只回收对应句柄。
@@ -77,6 +77,14 @@ Server 为每个 `(账号, Host)` 维护一个隐藏的 `Remote Web` 客户端�
 - Host 对 `/assets/`、`/plugins/` 的 GET 响应按最多 512 KiB 聚合，额外等待最多约 8 毫秒。其他动态响应继续流式读取。
 - DSH 的客户端插件前端资源带 `Cache-Control: public, max-age=31536000, immutable` 与 `rev`。浏览器按 URL 缓存，第二次打开同一工作区不再下载约 11 MiB 的原始前端（gzip 后约 3 MiB）。
 - Remote Web 页面里的 Remote 状态流不使用 Host 本机的 EventSource 路径：该页面被代理在 `/app/remote/<hostId>/` 下，Host 插件检测 `dsh-remote-host-id` 后改为通过 DSH 连接的 unary `status` 轮询，每 6 秒一次，页面隐藏时暂停，恢复可见后立即刷新，同一订阅最多一个请求在途；本地 DSH 页面仍使用 SSE。
+
+### 3.1 顶部连接状态与 P2P 回退
+
+- 浏览器工作区顶部显示与 DSH Client 相同的连接状态：`LAN`、`P2P`、`TURN`、`Relay`，以及连接中/重连中/离线。点击状态按钮可查看当前设备、线路、Host、连接编号、建立时间、控制通道状态、WebRTC candidate 与字节计数。在线时紧凑标签写的是“Server ↔ Host 加密”，而不是“端到端加密”：浏览器到 Server 是 HTTPS，Server 到 Host 才是端到端加密。
+- 浏览器插件读取 `dsh-remote-link-status` meta 指向的 `GET /app/remote/<hostId>/__dsh_remote_link__`，每 4 秒轮询（页面隐藏时暂停，恢复可见后立即刷新），只读、不启动连接。端点返回 Server 到 Host 桥接链路的状态，不包含浏览器到 Server 的 HTTPS 细节。
+- Server 桥使用 `AdaptiveTransport` 与 werift 加载 P2P；建链失败、Host 未声明 WebRTC、ICE/TURN 配置不可用或运行时加载失败时，本次连接直接使用 Relay。链路意外关闭后，桥在恢复窗口内固定使用 Relay 重新建立 Noise 通道，工作区顶部显示重连状态，恢复后再重新建立原生 stream；P2P 会在下一次完整新建连接时重新尝试。
+- 浏览器本身仍通过 HTTPS/WSS 连接 Server，不直接与 Host 建立 WebRTC。因此这里的 P2P 指的是 Server 到 Host 的桥接链路；DSH Client 的 P2P 则是 Client 到 Host 的链路。
+- 要启用浏览器桥的 P2P，必须同时更新自部署 Server 与 Host 插件；只升级 npm 插件包不能改变 Server 的桥接配置。
 
 因此信任边界是：
 
@@ -144,7 +152,7 @@ location /app/remote/ {
 
 ## 8. 范围与已知限制
 
-- Server 不实现上游站点中的完整自定义 Remote Web UI、Admin、账号注册站点或 WebRTC/TURN；它用各 Host 自己的 DSH Web 前端提供浏览器工作区。
+- Server 不实现上游站点中的完整自定义 Remote Web UI、Admin 或账号注册站点；它用各 Host 自己的 DSH Web 前端提供浏览器工作区。WebRTC signaling 与按连接授权的 STUN/TURN 配置已在 0.6.6 纳入。
 - 浏览器工作区要求 Host 的 DSH Web 正在运行且 Host 在线；Host 的 DSH Web 不可用时显示诊断页。
 - PWA 入口按账号统一为 `/app/remote/`，不再为每台 Host 生成独立安装入口。Host 页面仍保留 `/app/remote/<hostId>/` 路径，重定向和相对资源会保持该前缀。
 - 浏览器工作区的 Service Worker 是 pass-through 的；不提供离线编辑和离线会话缓存。

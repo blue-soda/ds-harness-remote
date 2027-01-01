@@ -42,7 +42,7 @@
 
 Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插件管理器使用这个固定版本：
 
-`@blue-soda/dsh-remote@0.6.5`
+`@blue-soda/dsh-remote@0.6.6`
 
 ## 主要特性
 
@@ -56,6 +56,7 @@ Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插�
 - 可将纯终端 [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile 作为 Host，并通过 GitHub 二维码授权
 - Harness 主机无需开放公网监听端口。你可以从任意可上网的地方，通过双向端到端加密链路安全连接
 - 通过 Harness 原生侧栏提供工作区文件、只读预览、终端和已授权本机开发服务预览
+- 0.6.6 让 DSH Client 与浏览器工作区的 Server 桥真正使用 P2P：协商 LAN/P2P/TURN 并在不可用时平滑回退 Relay；浏览器工作区顶部也显示与 DSH Client 一致的连接状态。需要同时更新自托管 Server 与 Host 插件。
 - 0.6.5 让浏览器和 PWA 始终访问所选 Host 的本地工作区，面板切换目标时不再干扰浏览器连接。请同时更新 Server 与 Host 插件以启用大消息分片和批量传输。
 - 0.6.4 稳定浏览器工作区与 PWA：提高 WebSocket 帧、队列与读取批次上限，为 DSH 前端启用 gzip，为已安装 PWA 提供 Host 链接入口，使用无 maskable 黑底的透明满版图标，并将插件版本提升到 0.6.4。
 - 0.6.3 增加账号级浏览器工作区/PWA，并移除 Android 客户端；继续支持 DSH `0.4.0-rc.2` 的插件管理器、会话事件、工作区文件与工作区环境接口，并保留对 `0.3.0-rc.5` 的支持。
@@ -69,7 +70,7 @@ Remote 已支持 DeepSeek Harness 桌面版。手动安装时，通过 DSH 插�
 
 Remote 已支持 DeepSeek Harness 桌面版。通过下面的命令行安装方式使用这个固定版本：
 
-`@blue-soda/dsh-remote@0.6.5`
+`@blue-soda/dsh-remote@0.6.6`
 
 ### dsh-TUI Host
 
@@ -81,7 +82,7 @@ Remote 已支持 DeepSeek Harness 桌面版。通过下面的命令行安装方�
 通过 DSH 插件管理命令，将确切版本加入 `web` profile：
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.5
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.6
 ```
 
 `-w` 表示加到 profile 自身的 workspace root；pnpm 低于 11 时不加会直接报
@@ -127,13 +128,13 @@ Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/blue-soda/d
 2. 在 Remote 卡片里**用 DeepSeek 账号登录**：本 fork 的插件只提供这一种登录方式，GitHub/知乎扫码与账号密码入口已从模态框移除（服务端实现仍保留）。
 3. Host 启动后默认允许控制当前机器，远程终端也默认开启；需要时可在详细 Remote 设置中关闭远程终端。
 4. 打开 Host 的 Remote 面板，扫描**浏览器工作区**二维码或打开链接；需要主屏幕入口时按提示安装。现有 DSH Desktop 和 VS Code Remote 客户端仍然可用。
-5. 在浏览器工作区中选择在线 Host，再选择 Workspace；所选 Host 自己的 DeepSeek Harness 界面会通过加密 Relay 加载。
+5. 在浏览器工作区中选择在线 Host，再选择 Workspace；所选 Host 自己的 DeepSeek Harness 界面会通过端到端加密链路加载，优先 WebRTC LAN/P2P/TURN，失败时回退 Relay。
 
 插件内置的默认 Server 是 `https://sakakibara.ink:8443`；要自建多账号 Server 见[自部署 Server](apps/server/README.zh.md)，其 Web 页面列出浏览器工作区中的 Host 及其状态。
 
 ## 自部署 Server
 
-[`apps/server`](apps/server/README.zh.md) 是可独立运行的单进程 Relay Server，**支持多账号**：设备与令牌按账号命名空间隔离，跨账号互不可见。`DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` 配置的是**启动种子账号**，其余账号在重启后保留。Server 不提供人工网页登录：Host 用 DSH 当前使用的 DeepSeek 账号授权（`DSH_SERVER_DEEPSEEK_LOGIN=on`），浏览器只能通过 Host 生成的长期浏览器工作区链接进入（`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS=true` 允许首次出现的 DeepSeek 身份创建 Server 账号）。Server 的 `/app/remote/` 页面提供账号级浏览器工作区 Host 选择页和可安装 PWA。Host 在本地保存 256 位密钥，只向 Server 注册其 SHA-256 摘要；链接和二维码把密钥放在 URL 片段中。Server 识别该链接、保留 30 天浏览器会话，并允许 Host 轮换密钥或由账号删除 Host 来吊销访问。Host 与客户端填写同一 Server 地址并使用同一账号，设备凭据在重启后保留。Server 仍然只做 Relay，不包含上游的自定义 Remote Web UI、Admin 或 WebRTC/TURN；浏览器工作区通过 Relay 使用各 Host 自己的 DSH Web UI。完整配置与部署见 [`apps/server/README.zh.md`](apps/server/README.zh.md)。
+[`apps/server`](apps/server/README.zh.md) 是可独立运行的单进程 Server，**支持多账号**：设备与令牌按账号命名空间隔离，跨账号互不可见。`DSH_SERVER_ACCOUNT`/`DSH_SERVER_PASSWORD` 配置的是**启动种子账号**，其余账号在重启后保留。Server 不提供人工网页登录：Host 用 DSH 当前使用的 DeepSeek 账号授权（`DSH_SERVER_DEEPSEEK_LOGIN=on`），浏览器只能通过 Host 生成的长期浏览器工作区链接进入（`DSH_SERVER_DEEPSEEK_CREATES_ACCOUNTS=true` 允许首次出现的 DeepSeek 身份创建 Server 账号）。Server 的 `/app/remote/` 页面提供账号级浏览器工作区 Host 选择页和可安装 PWA。Host 在本地保存 256 位密钥，只向 Server 注册其 SHA-256 摘要；链接和二维码把密钥放在 URL 片段中。Server 识别该链接、保留 30 天浏览器会话，并允许 Host 轮换密钥或由账号删除 Host 来吊销访问。Host 与客户端填写同一 Server 地址并使用同一账号，设备凭据在重启后保留。0.6.6 起 Server 默认启用 WebRTC signaling，DSH Client 与浏览器工作区的桥接都可使用 LAN/P2P/TURN 并回退 Relay；设 `DSH_SERVER_WEBRTC=off` 可保持 relay-only。Server 仍不包含上游的自定义 Remote Web UI 或 Admin；浏览器工作区使用各 Host 自己的 DSH Web UI。完整配置与部署见 [`apps/server/README.zh.md`](apps/server/README.zh.md)。
 
 ## 界面截图
 
@@ -225,8 +226,7 @@ identity key 校验。服务端可以协调连接并看到必要的网络元数�
 
 Host 只建立出站连接，不监听公网端口，也不要求路由器端口转发。Remote 按
 `LAN -> P2P -> TURN -> Relay` 协商路径；WebRTC 不可用或连接失败时，会降级到加密的
-WebSocket Relay。所有路径都承载同一份 Noise 密文，并保持相同的 Host/Client 身份边界。
-网络拓扑、控制面与数据面、NAT、降级、重连语义和当前验证状态详见[网络与传输](docs/network.md)。
+WebSocket Relay。0.6.6 起自部署 Server 的浏览器桥使用与 DSH Client 相同的自适应传输，浏览器工作区顶部会显示当前模式；浏览器本身仍通过 HTTPS/WSS 连接 Server。所有路径都承载同一份 Noise 密文，并保持相同的 Host/Client 身份边界。网络拓扑、控制面与数据面、NAT、降级、重连语义和当前验证状态详见[网络与传输](docs/network.md)。
 
 ## 安全边界
 

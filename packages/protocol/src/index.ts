@@ -320,6 +320,17 @@ export interface ConnectIncomingPayload {
 
 export interface ConnectAcceptedPayload {
   connectionId: string
+  /**
+   * Data planes this link actually requested and both peers negotiated.
+   * Present from Server 0.6.6; older peers ignore it.
+   */
+  transports?: SelectedTransport[]
+  /**
+   * Every data plane both peers and the Server can use (regardless of this
+   * attempt's requested order). Clients use it to decide whether a later
+   * TURN or direct attempt can succeed on the same target.
+   */
+  availableTransports?: SelectedTransport[]
 }
 
 export interface ConnectRejectedPayload {
@@ -352,6 +363,42 @@ export interface RelayPayload {
 
 export const selectedTransports = ['lan', 'p2p', 'turn', 'relay'] as const
 export type SelectedTransport = typeof selectedTransports[number]
+
+/**
+ * Connection state of the Server-side bridge that carries a browser workspace
+ * to its Host. The browser page fetches this from the Server while its Remote
+ * plugin renders the same top-bar status shown by a DSH Client.
+ */
+export type RemoteBrowserLinkState = 'connecting' | 'connected' | 'reconnecting' | 'offline'
+export type RemoteBrowserLinkMode = 'LAN' | 'P2P' | 'TURN' | 'Relay' | 'Disconnected'
+
+export interface RemoteBrowserLinkStatus {
+  state: RemoteBrowserLinkState
+  mode: RemoteBrowserLinkMode
+  preferredTransports: SelectedTransport[]
+  connectionId?: string
+  connectedAt?: number
+  controlChannelState?: 'connecting' | 'open' | 'closing' | 'closed'
+  webRtc?: {
+    mode?: 'LAN' | 'P2P' | 'TURN'
+    connectionState: string
+    iceConnectionState: string
+    dataChannelState?: string
+    localCandidateType?: string
+    remoteCandidateType?: string
+    localAddress?: string
+    remoteAddress?: string
+    protocol?: string
+    relayProtocol?: string
+    currentRoundTripTimeMs?: number
+    availableOutgoingBitrate?: number
+    bytesSent?: number
+    bytesReceived?: number
+  }
+  bytesSent?: number
+  bytesReceived?: number
+  host: { deviceId: string; name: string; platform?: string }
+}
 
 export interface SignalPayload {
   connectionId: string
@@ -849,6 +896,8 @@ export const connectIncomingPayloadSchema = z.object({
 
 export const connectAcceptedPayloadSchema = z.object({
   connectionId: z.string().min(1),
+  transports: z.array(selectedTransportEnum).min(1).optional(),
+  availableTransports: z.array(selectedTransportEnum).min(1).optional(),
 })
 
 export const connectRejectedPayloadSchema = z.object({

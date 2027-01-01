@@ -4380,7 +4380,9 @@ var connectIncomingPayloadSchema = external_exports.object({
   preferredTransports: external_exports.array(transportEnum).min(1)
 });
 var connectAcceptedPayloadSchema = external_exports.object({
-  connectionId: external_exports.string().min(1)
+  connectionId: external_exports.string().min(1),
+  transports: external_exports.array(selectedTransportEnum).min(1).optional(),
+  availableTransports: external_exports.array(selectedTransportEnum).min(1).optional()
 });
 var connectRejectedPayloadSchema = external_exports.object({
   connectionId: external_exports.string().min(1),
@@ -5761,6 +5763,8 @@ var AdaptiveTransport = class extends BaseTransport {
   webrtcEnabled = true;
   serverNegotiateTimeoutMs;
   negotiatedCapabilities = ["transport.relay"];
+  /** The current link's requested transport subset, when the Server supplies it. */
+  acceptedTransports;
   controlFrameLimits = {};
   connectedAt;
   heartbeatIntervalMs;
@@ -5775,6 +5779,8 @@ var AdaptiveTransport = class extends BaseTransport {
   async connect() {
     if (this.socket !== void 0)
       return;
+    this.acceptedTransports = void 0;
+    this.negotiatedCapabilities = ["transport.relay"];
     this.socket = new WebSocket(this.url);
     this.controlFrameLimits = {};
     this.socket.binaryType = "arraybuffer";
@@ -5925,6 +5931,13 @@ var AdaptiveTransport = class extends BaseTransport {
         if (typeof payload.connectionId !== "string" || payload.connectionId.length === 0) {
           throw new Error("connect.accepted did not include a connectionId");
         }
+        if (Array.isArray(payload.availableTransports) && payload.availableTransports.length > 0) {
+          const allowed = new Set(payload.availableTransports.map((transport) => `transport.${transport}`));
+          this.negotiatedCapabilities = this.negotiatedCapabilities.filter((capability) => !capability.startsWith("transport.") || allowed.has(capability));
+        }
+        if (Array.isArray(payload.transports) && payload.transports.length > 0) {
+          this.acceptedTransports = [...payload.transports];
+        }
         this.connectionId = payload.connectionId;
         void this.negotiate().catch((error) => {
           this.failConnection(error instanceof Error ? error : new Error("Adaptive transport negotiation failed"));
@@ -6057,6 +6070,8 @@ var AdaptiveTransport = class extends BaseTransport {
   negotiatedTransports() {
     const preferred = this.options.forceRelay === true ? ["relay"] : this.options.preferredTransports ?? DEFAULT_PREFERRED_TRANSPORTS;
     return preferred.filter((transport) => {
+      if (this.acceptedTransports !== void 0 && !this.acceptedTransports.includes(transport))
+        return false;
       if (transport === "lan")
         return this.negotiatedCapabilities.includes("transport.lan");
       if (transport === "p2p")
@@ -6190,6 +6205,420 @@ function negotiateTimeout(serverMs, localMs) {
   if (localMs === void 0)
     return serverMs;
   return Math.max(serverMs, localMs);
+}
+
+// ../webrtc/dist/werift-rtc.js
+import { createSocket } from "node:dgram";
+import { networkInterfaces } from "node:os";
+var cachedFactory;
+var cachedWerift;
+async function loadWeriftFactory(options = {}) {
+  const cacheable = isCacheableFactoryOptions(options);
+  if (cacheable && cachedFactory !== void 0)
+    return cachedFactory;
+  try {
+    const werift = cachedWerift ?? await import("werift");
+    cachedWerift = werift;
+    const routeCandidates = options.preferredHostIpv4Candidates ?? await detectRouteHostIpv4Candidates(options.routeTargets ?? [], options.routeProbeTimeoutMs);
+    const factory = buildWeriftFactory(werift, { ...options, preferredHostIpv4Candidates: routeCandidates });
+    if (cacheable)
+      cachedFactory = factory;
+    return factory;
+  } catch {
+    return void 0;
+  }
+}
+function buildWeriftFactory(werift, options = {}) {
+  return {
+    create(configuration) {
+      const hostIpv4Candidates = detectHostIpv4Candidates(options.interfaces ?? networkInterfaces(), options.preferredHostIpv4Candidates);
+      const allowedHostIpv4 = new Set(hostIpv4Candidates);
+      const raw = new werift.RTCPeerConnection({
+        iceServers: orderIceServersForWerift(configuration.iceServers ?? []),
+        iceUseIpv4: true,
+        iceUseIpv6: false,
+        iceUseLinkLocalAddress: false,
+        ...hostIpv4Candidates.length === 0 ? {} : {
+          iceAdditionalHostAddresses: hostIpv4Candidates,
+          iceFilterCandidatePair: (pair) => {
+            const allowed = shouldUseCandidatePair(pair, allowedHostIpv4);
+            if (!allowed) {
+              configuration.onDiagnostic?.({
+                type: "candidate-pair-filtered",
+                localCandidate: summarizeWeriftCandidate(localCandidate(pair)),
+                reason: "local-host-not-allowed"
+              });
+            }
+            return allowed;
+          }
+        }
+      });
+      const hasConfiguredStun = (configuration.iceServers ?? []).some((server) => {
+        const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+        return urls.some((url) => /^stuns?:/i.test(url.trim()));
+      });
+      const disableImplicitStun = () => {
+        if (hasConfiguredStun)
+          return;
+        const secure = raw.secureManager;
+        for (const transport of secure?.iceTransports ?? []) {
+          const connection = transport.iceGather?.connection;
+          if (connection !== void 0)
+            connection.stunServer = void 0;
+        }
+      };
+      let onIceCandidate = null;
+      let onDataChannel = null;
+      raw.onicecandidate = (event) => {
+        if (onIceCandidate === null)
+          return;
+        const candidate = event.candidate === void 0 ? null : event.candidate.toJSON();
+        if (candidate !== null && !shouldAdvertiseCandidate(candidate, allowedHostIpv4)) {
+          configuration.onDiagnostic?.({
+            type: "local-candidate-filtered",
+            candidate: summarizeIceCandidate(candidate),
+            reason: "local-host-not-allowed"
+          });
+          return;
+        }
+        onIceCandidate({ candidate });
+      };
+      raw.ondatachannel = (event) => {
+        if (onDataChannel === null)
+          return;
+        onDataChannel({ channel: adaptDataChannel2(event.channel) });
+      };
+      const pc = {
+        get connectionState() {
+          return raw.connectionState;
+        },
+        get iceConnectionState() {
+          return raw.iceConnectionState;
+        },
+        get iceGatheringState() {
+          return raw.iceGatheringState;
+        },
+        get signalingState() {
+          return raw.signalingState;
+        },
+        set onconnectionstatechange(value) {
+          raw.onconnectionstatechange = value;
+        },
+        get onconnectionstatechange() {
+          return raw.onconnectionstatechange;
+        },
+        set oniceconnectionstatechange(value) {
+          raw.oniceconnectionstatechange = value;
+        },
+        get oniceconnectionstatechange() {
+          return raw.oniceconnectionstatechange;
+        },
+        set onicegatheringstatechange(value) {
+          raw.onicegatheringstatechange = value;
+        },
+        get onicegatheringstatechange() {
+          return raw.onicegatheringstatechange;
+        },
+        set onicecandidate(value) {
+          onIceCandidate = value;
+        },
+        get onicecandidate() {
+          return onIceCandidate;
+        },
+        set ondatachannel(value) {
+          onDataChannel = value;
+        },
+        get ondatachannel() {
+          return onDataChannel;
+        },
+        createDataChannel(label, options2) {
+          const channel = raw.createDataChannel(label, { ordered: options2?.ordered ?? true });
+          disableImplicitStun();
+          return adaptDataChannel2(channel);
+        },
+        createOffer() {
+          return raw.createOffer();
+        },
+        createAnswer() {
+          return raw.createAnswer();
+        },
+        setLocalDescription(description) {
+          disableImplicitStun();
+          return raw.setLocalDescription(description).then(() => void 0);
+        },
+        async setRemoteDescription(description) {
+          await raw.setRemoteDescription(description);
+          disableImplicitStun();
+        },
+        addIceCandidate(candidate) {
+          return raw.addIceCandidate(candidate);
+        },
+        getStats() {
+          return raw.getStats();
+        },
+        close() {
+          void raw.close().catch(() => void 0);
+        }
+      };
+      return pc;
+    }
+  };
+}
+function adaptDataChannel2(raw) {
+  return {
+    get label() {
+      return raw.label;
+    },
+    get ordered() {
+      return raw.ordered;
+    },
+    get readyState() {
+      return raw.readyState;
+    },
+    get bufferedAmount() {
+      return raw.bufferedAmount;
+    },
+    binaryType: "arraybuffer",
+    set onopen(value) {
+      raw.onopen = value;
+    },
+    get onopen() {
+      return raw.onopen;
+    },
+    set onmessage(value) {
+      raw.onmessage = value === null ? null : (event) => value({ data: toArrayBuffer2(event.data) });
+    },
+    get onmessage() {
+      return null;
+    },
+    set onclose(value) {
+      raw.onclose = value;
+    },
+    get onclose() {
+      return raw.onclose;
+    },
+    set onerror(value) {
+      raw.onerror = value;
+    },
+    get onerror() {
+      return raw.onerror;
+    },
+    onbufferedamountlow: null,
+    send(data2) {
+      const bytes = typeof data2 === "string" ? Buffer.byteLength(data2) : data2.byteLength;
+      try {
+        raw.send(typeof data2 === "string" ? data2 : Buffer.from(data2));
+      } catch (error) {
+        console.error("[werift-send-error] bytes=" + bytes, error instanceof Error ? error.message : error);
+        throw error;
+      }
+    },
+    close() {
+      raw.close();
+    }
+  };
+}
+function toArrayBuffer2(data2) {
+  if (typeof data2 === "string")
+    return data2;
+  return data2.buffer.slice(data2.byteOffset, data2.byteOffset + data2.byteLength);
+}
+function detectHostIpv4Candidates(interfaces, preferredHostIpv4Candidates = []) {
+  const candidates = [];
+  const routePreference = new Map(preferredHostIpv4Candidates.map((ip, index) => [ip, 1e4 - index]));
+  for (const [name2, addresses] of Object.entries(interfaces)) {
+    const interfaceScore = physicalInterfaceScore(name2);
+    if (interfaceScore === void 0)
+      continue;
+    for (const address of addresses ?? []) {
+      if (address.internal || !isIpv4Family(address.family))
+        continue;
+      const ip = address.address;
+      if (!isUsableIpv4(ip))
+        continue;
+      candidates.push({
+        name: name2,
+        ip,
+        score: interfaceScore + (isPrivate(ip) ? 1e3 : 0) + (routePreference.get(ip) ?? 0)
+      });
+    }
+  }
+  candidates.sort((left, right) => {
+    const score = right.score - left.score;
+    if (score !== 0)
+      return score;
+    const name2 = left.name.localeCompare(right.name, "en");
+    return name2 === 0 ? left.ip.localeCompare(right.ip, "en", { numeric: true }) : name2;
+  });
+  return [...new Set(candidates.map((candidate) => candidate.ip))];
+}
+async function detectRouteHostIpv4Candidates(targets, timeoutMs = 500) {
+  const detected = await Promise.all(targets.map(async (target2) => {
+    const routeTarget = parseRouteTarget(target2);
+    return routeTarget === void 0 ? void 0 : await detectRouteHostIpv4(routeTarget, timeoutMs).catch(() => void 0);
+  }));
+  return [...new Set(detected.filter((ip) => ip !== void 0 && isUsableIpv4(ip)))];
+}
+function shouldUseCandidatePair(pair, allowedHostIpv4) {
+  if (allowedHostIpv4.size === 0)
+    return true;
+  const candidate = localCandidate(pair);
+  if (candidate === void 0)
+    return true;
+  return shouldUseLocalCandidate(candidate, allowedHostIpv4);
+}
+function shouldAdvertiseCandidate(candidate, allowedHostIpv4) {
+  if (allowedHostIpv4.size === 0)
+    return true;
+  const parsed = parseIceCandidate(candidate);
+  if (parsed === void 0)
+    return true;
+  return shouldUseLocalCandidate(parsed, allowedHostIpv4);
+}
+function shouldUseLocalCandidate(candidate, allowedHostIpv4) {
+  if (candidate.type === "host")
+    return candidate.host !== void 0 && allowedHostIpv4.has(candidate.host);
+  if (candidate.type === "srflx" && candidate.relatedAddress !== void 0) {
+    return allowedHostIpv4.has(candidate.relatedAddress);
+  }
+  return true;
+}
+function localCandidate(pair) {
+  try {
+    return pair.localCandidate;
+  } catch {
+    return void 0;
+  }
+}
+function summarizeWeriftCandidate(candidate) {
+  if (candidate === void 0)
+    return void 0;
+  const address = summarizeAddress(candidate.host);
+  const related = summarizeAddress(candidate.relatedAddress);
+  return {
+    candidateType: candidate.type === "host" || candidate.type === "srflx" || candidate.type === "prflx" || candidate.type === "relay" ? candidate.type : "unknown",
+    ...address,
+    ...candidate.relatedAddress === void 0 ? {} : { relatedAddressFamily: related.addressFamily, relatedAddressScope: related.addressScope }
+  };
+}
+function orderIceServersForWerift(iceServers) {
+  return iceServers.map((server) => {
+    const urls = Array.isArray(server.urls) ? [...server.urls] : [server.urls];
+    urls.sort((left, right) => iceUrlScore(left) - iceUrlScore(right));
+    return { ...server, urls: Array.isArray(server.urls) ? urls : urls[0] ?? server.urls };
+  });
+}
+function iceUrlScore(url) {
+  const value = url.trim().toLowerCase();
+  if (value.startsWith("stun:") || value.startsWith("stuns:"))
+    return 0;
+  if (value.startsWith("turn:") && value.includes("transport=tcp"))
+    return 10;
+  if (value.startsWith("turns:") && value.includes("transport=tcp"))
+    return 20;
+  if (value.startsWith("turn:") && value.includes("transport=udp"))
+    return 30;
+  if (value.startsWith("turns:"))
+    return 40;
+  if (value.startsWith("turn:"))
+    return 50;
+  return 100;
+}
+function parseRouteTarget(value) {
+  try {
+    const url = new URL(value);
+    const port = Number(url.port || (url.protocol === "http:" ? "80" : "443"));
+    if (!Number.isSafeInteger(port) || port <= 0 || port > 65535 || url.hostname.length === 0)
+      return void 0;
+    return { host: url.hostname, port };
+  } catch {
+    return void 0;
+  }
+}
+async function detectRouteHostIpv4(target2, timeoutMs) {
+  const socket = createSocket("udp4");
+  try {
+    return await new Promise((resolve5, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve5(void 0);
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.off("error", onError);
+      };
+      const onError = (error) => {
+        cleanup();
+        reject(error);
+      };
+      socket.once("error", onError);
+      socket.connect(target2.port, target2.host, () => {
+        cleanup();
+        const address = socket.address();
+        resolve5(typeof address === "string" ? void 0 : address.address);
+      });
+    });
+  } finally {
+    socket.close();
+  }
+}
+function isCacheableFactoryOptions(options) {
+  return options.interfaces === void 0 && options.preferredHostIpv4Candidates === void 0 && options.routeTargets === void 0;
+}
+function parseIceCandidate(candidate) {
+  const value = candidate.candidate?.trim();
+  if (value === void 0 || value.length === 0)
+    return void 0;
+  const parts = value.replace(/^candidate:/, "").split(/\s+/);
+  const typeIndex = parts.indexOf("typ");
+  if (typeIndex < 0)
+    return void 0;
+  const host = parts[4];
+  const type = parts[typeIndex + 1];
+  const relatedAddressIndex = parts.indexOf("raddr");
+  return {
+    ...host === void 0 ? {} : { host },
+    ...type === void 0 ? {} : { type },
+    ...relatedAddressIndex < 0 || parts[relatedAddressIndex + 1] === void 0 ? {} : { relatedAddress: parts[relatedAddressIndex + 1] }
+  };
+}
+function physicalInterfaceScore(name2) {
+  const value = name2.toLowerCase();
+  if (/^(utun|tun|tap|ppp|bridge|awdl|llw|gif|stf|anpi|ap\d|vmnet|veth|docker|br-|vboxnet|lo)/.test(value)) {
+    return void 0;
+  }
+  if (/^(eth|eno|ens|enp)/.test(value))
+    return 500;
+  if (/^(en|wlan|wl|wifi|wi-fi)/.test(value))
+    return 450;
+  return 300;
+}
+function isIpv4Family(family) {
+  return family === "IPv4" || family === 4;
+}
+function isUsableIpv4(ip) {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part2) => !Number.isInteger(part2) || part2 < 0 || part2 > 255))
+    return false;
+  if (parts[0] === 0 || parts[0] === 127 || parts[0] >= 224)
+    return false;
+  if (parts[0] === 169 && parts[1] === 254)
+    return false;
+  return !isCgnat(ip);
+}
+function isCgnat(ip) {
+  const parts = ip.split(".").map(Number);
+  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+function isPrivate(ip) {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4)
+    return false;
+  if (parts[0] === 10)
+    return true;
+  if (parts[0] === 192 && parts[1] === 168)
+    return true;
+  return parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31;
 }
 
 // ../webrtc/dist/serial-send.js
@@ -13665,7 +14094,7 @@ function normalizeServerUrl(value) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.6.5";
+var PLUGIN_VERSION = "0.6.6";
 
 // src/server-api.ts
 var ENABLED_QR_PROVIDERS = ["github"];
@@ -21341,10 +21770,6 @@ function normalizeByteResult3(endpoint, result) {
   };
 }
 
-// src/werift-rtc.ts
-import { createSocket } from "node:dgram";
-import { networkInterfaces } from "node:os";
-
 // src/native-rtc-helper.ts
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -21862,26 +22287,10 @@ process.stdin.on('end', () => {
 `;
 
 // src/werift-rtc.ts
-var cachedFactory;
-var cachedWerift;
 var cachedNativeFactory;
 async function loadNodeRtcFactory(options = {}) {
   const nativeFactory = isElectronRuntime() ? await loadExternalNativeRtcFactory().catch(() => void 0) : await loadNativeRtcFactory().catch(() => void 0);
   return nativeFactory ?? await loadWeriftFactory(options);
-}
-async function loadWeriftFactory(options = {}) {
-  const cacheable = isCacheableFactoryOptions(options);
-  if (cacheable && cachedFactory !== void 0) return cachedFactory;
-  try {
-    const werift = cachedWerift ?? await import("werift");
-    cachedWerift = werift;
-    const routeCandidates = options.preferredHostIpv4Candidates ?? await detectRouteHostIpv4Candidates(options.routeTargets ?? [], options.routeProbeTimeoutMs);
-    const factory = buildWeriftFactory(werift, { ...options, preferredHostIpv4Candidates: routeCandidates });
-    if (cacheable) cachedFactory = factory;
-    return factory;
-  } catch {
-    return void 0;
-  }
 }
 async function loadNativeRtcFactory() {
   if (cachedNativeFactory !== void 0) return cachedNativeFactory;
@@ -21976,179 +22385,6 @@ function buildNativeRtcFactory(RTCPeerConnection2) {
     }
   };
 }
-function buildWeriftFactory(werift, options = {}) {
-  return {
-    create(configuration) {
-      const hostIpv4Candidates = detectHostIpv4Candidates(
-        options.interfaces ?? networkInterfaces(),
-        options.preferredHostIpv4Candidates
-      );
-      const allowedHostIpv4 = new Set(hostIpv4Candidates);
-      const raw = new werift.RTCPeerConnection({
-        iceServers: orderIceServersForWerift(configuration.iceServers ?? []),
-        iceUseIpv4: true,
-        iceUseIpv6: false,
-        iceUseLinkLocalAddress: false,
-        ...hostIpv4Candidates.length === 0 ? {} : {
-          iceAdditionalHostAddresses: hostIpv4Candidates,
-          iceFilterCandidatePair: (pair) => {
-            const allowed = shouldUseCandidatePair(pair, allowedHostIpv4);
-            if (!allowed) {
-              configuration.onDiagnostic?.({
-                type: "candidate-pair-filtered",
-                localCandidate: summarizeWeriftCandidate(localCandidate(pair)),
-                reason: "local-host-not-allowed"
-              });
-            }
-            return allowed;
-          }
-        }
-      });
-      let onIceCandidate = null;
-      let onDataChannel = null;
-      raw.onicecandidate = (event) => {
-        if (onIceCandidate === null) return;
-        const candidate = event.candidate === void 0 ? null : event.candidate.toJSON();
-        if (candidate !== null && !shouldAdvertiseCandidate(candidate, allowedHostIpv4)) {
-          configuration.onDiagnostic?.({
-            type: "local-candidate-filtered",
-            candidate: summarizeIceCandidate(candidate),
-            reason: "local-host-not-allowed"
-          });
-          return;
-        }
-        onIceCandidate({ candidate });
-      };
-      raw.ondatachannel = (event) => {
-        if (onDataChannel === null) return;
-        onDataChannel({ channel: adaptDataChannel2(event.channel) });
-      };
-      const pc = {
-        get connectionState() {
-          return raw.connectionState;
-        },
-        get iceConnectionState() {
-          return raw.iceConnectionState;
-        },
-        get iceGatheringState() {
-          return raw.iceGatheringState;
-        },
-        get signalingState() {
-          return raw.signalingState;
-        },
-        set onconnectionstatechange(value) {
-          raw.onconnectionstatechange = value;
-        },
-        get onconnectionstatechange() {
-          return raw.onconnectionstatechange;
-        },
-        set oniceconnectionstatechange(value) {
-          raw.oniceconnectionstatechange = value;
-        },
-        get oniceconnectionstatechange() {
-          return raw.oniceconnectionstatechange;
-        },
-        set onicegatheringstatechange(value) {
-          raw.onicegatheringstatechange = value;
-        },
-        get onicegatheringstatechange() {
-          return raw.onicegatheringstatechange;
-        },
-        set onicecandidate(value) {
-          onIceCandidate = value;
-        },
-        get onicecandidate() {
-          return onIceCandidate;
-        },
-        set ondatachannel(value) {
-          onDataChannel = value;
-        },
-        get ondatachannel() {
-          return onDataChannel;
-        },
-        createDataChannel(label, options2) {
-          return adaptDataChannel2(raw.createDataChannel(label, { ordered: options2?.ordered ?? true }));
-        },
-        createOffer() {
-          return raw.createOffer();
-        },
-        createAnswer() {
-          return raw.createAnswer();
-        },
-        setLocalDescription(description) {
-          return raw.setLocalDescription(description).then(() => void 0);
-        },
-        setRemoteDescription(description) {
-          return raw.setRemoteDescription(description);
-        },
-        addIceCandidate(candidate) {
-          return raw.addIceCandidate(candidate);
-        },
-        getStats() {
-          return raw.getStats();
-        },
-        close() {
-          void raw.close().catch(() => void 0);
-        }
-      };
-      return pc;
-    }
-  };
-}
-function adaptDataChannel2(raw) {
-  return {
-    get label() {
-      return raw.label;
-    },
-    get ordered() {
-      return raw.ordered;
-    },
-    get readyState() {
-      return raw.readyState;
-    },
-    get bufferedAmount() {
-      return raw.bufferedAmount;
-    },
-    binaryType: "arraybuffer",
-    set onopen(value) {
-      raw.onopen = value;
-    },
-    get onopen() {
-      return raw.onopen;
-    },
-    set onmessage(value) {
-      raw.onmessage = value === null ? null : (event) => value({ data: toArrayBuffer2(event.data) });
-    },
-    get onmessage() {
-      return null;
-    },
-    set onclose(value) {
-      raw.onclose = value;
-    },
-    get onclose() {
-      return raw.onclose;
-    },
-    set onerror(value) {
-      raw.onerror = value;
-    },
-    get onerror() {
-      return raw.onerror;
-    },
-    onbufferedamountlow: null,
-    send(data2) {
-      const bytes = typeof data2 === "string" ? Buffer.byteLength(data2) : data2.byteLength;
-      try {
-        raw.send(typeof data2 === "string" ? data2 : Buffer.from(data2));
-      } catch (error) {
-        console.error("[werift-send-error] bytes=" + bytes, error instanceof Error ? error.message : error);
-        throw error;
-      }
-    },
-    close() {
-      raw.close();
-    }
-  };
-}
 function adaptNativeDataChannel(raw) {
   let onmessage = null;
   return {
@@ -22209,10 +22445,6 @@ function adaptNativeDataChannel(raw) {
     }
   };
 }
-function toArrayBuffer2(data2) {
-  if (typeof data2 === "string") return data2;
-  return data2.buffer.slice(data2.byteOffset, data2.byteOffset + data2.byteLength);
-}
 function normalizeNativeCandidate(candidate) {
   const json = typeof candidate.toJSON === "function" ? candidate.toJSON() : {
     candidate: candidate.candidate,
@@ -22232,176 +22464,6 @@ function normalizeNativeMessageData(data2) {
     return data2.buffer.slice(data2.byteOffset, data2.byteOffset + data2.byteLength);
   }
   return new Uint8Array().buffer;
-}
-function detectHostIpv4Candidates(interfaces, preferredHostIpv4Candidates = []) {
-  const candidates = [];
-  const routePreference = new Map(preferredHostIpv4Candidates.map((ip, index) => [ip, 1e4 - index]));
-  for (const [name2, addresses] of Object.entries(interfaces)) {
-    const interfaceScore = physicalInterfaceScore(name2);
-    if (interfaceScore === void 0) continue;
-    for (const address of addresses ?? []) {
-      if (address.internal || !isIpv4Family(address.family)) continue;
-      const ip = address.address;
-      if (!isUsableIpv4(ip)) continue;
-      candidates.push({
-        name: name2,
-        ip,
-        score: interfaceScore + (isPrivate(ip) ? 1e3 : 0) + (routePreference.get(ip) ?? 0)
-      });
-    }
-  }
-  candidates.sort((left, right) => {
-    const score = right.score - left.score;
-    if (score !== 0) return score;
-    const name2 = left.name.localeCompare(right.name, "en");
-    return name2 === 0 ? left.ip.localeCompare(right.ip, "en", { numeric: true }) : name2;
-  });
-  return [...new Set(candidates.map((candidate) => candidate.ip))];
-}
-async function detectRouteHostIpv4Candidates(targets, timeoutMs = 500) {
-  const detected = await Promise.all(targets.map(async (target2) => {
-    const routeTarget = parseRouteTarget(target2);
-    return routeTarget === void 0 ? void 0 : await detectRouteHostIpv4(routeTarget, timeoutMs).catch(() => void 0);
-  }));
-  return [...new Set(detected.filter((ip) => ip !== void 0 && isUsableIpv4(ip)))];
-}
-function shouldUseCandidatePair(pair, allowedHostIpv4) {
-  if (allowedHostIpv4.size === 0) return true;
-  const candidate = localCandidate(pair);
-  if (candidate === void 0) return true;
-  return shouldUseLocalCandidate(candidate, allowedHostIpv4);
-}
-function shouldAdvertiseCandidate(candidate, allowedHostIpv4) {
-  if (allowedHostIpv4.size === 0) return true;
-  const parsed = parseIceCandidate(candidate);
-  if (parsed === void 0) return true;
-  return shouldUseLocalCandidate(parsed, allowedHostIpv4);
-}
-function shouldUseLocalCandidate(candidate, allowedHostIpv4) {
-  if (candidate.type === "host") return candidate.host !== void 0 && allowedHostIpv4.has(candidate.host);
-  if (candidate.type === "srflx" && candidate.relatedAddress !== void 0) {
-    return allowedHostIpv4.has(candidate.relatedAddress);
-  }
-  return true;
-}
-function localCandidate(pair) {
-  try {
-    return pair.localCandidate;
-  } catch {
-    return void 0;
-  }
-}
-function summarizeWeriftCandidate(candidate) {
-  if (candidate === void 0) return void 0;
-  const address = summarizeAddress(candidate.host);
-  const related = summarizeAddress(candidate.relatedAddress);
-  return {
-    candidateType: candidate.type === "host" || candidate.type === "srflx" || candidate.type === "prflx" || candidate.type === "relay" ? candidate.type : "unknown",
-    ...address,
-    ...candidate.relatedAddress === void 0 ? {} : { relatedAddressFamily: related.addressFamily, relatedAddressScope: related.addressScope }
-  };
-}
-function orderIceServersForWerift(iceServers) {
-  return iceServers.map((server) => {
-    const urls = Array.isArray(server.urls) ? [...server.urls] : [server.urls];
-    urls.sort((left, right) => iceUrlScore(left) - iceUrlScore(right));
-    return { ...server, urls: Array.isArray(server.urls) ? urls : urls[0] ?? server.urls };
-  });
-}
-function iceUrlScore(url) {
-  const value = url.trim().toLowerCase();
-  if (value.startsWith("stun:") || value.startsWith("stuns:")) return 0;
-  if (value.startsWith("turn:") && value.includes("transport=tcp")) return 10;
-  if (value.startsWith("turns:") && value.includes("transport=tcp")) return 20;
-  if (value.startsWith("turn:") && value.includes("transport=udp")) return 30;
-  if (value.startsWith("turns:")) return 40;
-  if (value.startsWith("turn:")) return 50;
-  return 100;
-}
-function parseRouteTarget(value) {
-  try {
-    const url = new URL(value);
-    const port = Number(url.port || (url.protocol === "http:" ? "80" : "443"));
-    if (!Number.isSafeInteger(port) || port <= 0 || port > 65535 || url.hostname.length === 0) return void 0;
-    return { host: url.hostname, port };
-  } catch {
-    return void 0;
-  }
-}
-async function detectRouteHostIpv4(target2, timeoutMs) {
-  const socket = createSocket("udp4");
-  try {
-    return await new Promise((resolve5, reject) => {
-      const timer = setTimeout(() => {
-        cleanup();
-        resolve5(void 0);
-      }, timeoutMs);
-      const cleanup = () => {
-        clearTimeout(timer);
-        socket.off("error", onError);
-      };
-      const onError = (error) => {
-        cleanup();
-        reject(error);
-      };
-      socket.once("error", onError);
-      socket.connect(target2.port, target2.host, () => {
-        cleanup();
-        const address = socket.address();
-        resolve5(typeof address === "string" ? void 0 : address.address);
-      });
-    });
-  } finally {
-    socket.close();
-  }
-}
-function isCacheableFactoryOptions(options) {
-  return options.interfaces === void 0 && options.preferredHostIpv4Candidates === void 0 && options.routeTargets === void 0;
-}
-function parseIceCandidate(candidate) {
-  const value = candidate.candidate?.trim();
-  if (value === void 0 || value.length === 0) return void 0;
-  const parts = value.replace(/^candidate:/, "").split(/\s+/);
-  const typeIndex = parts.indexOf("typ");
-  if (typeIndex < 0) return void 0;
-  const host = parts[4];
-  const type = parts[typeIndex + 1];
-  const relatedAddressIndex = parts.indexOf("raddr");
-  return {
-    ...host === void 0 ? {} : { host },
-    ...type === void 0 ? {} : { type },
-    ...relatedAddressIndex < 0 || parts[relatedAddressIndex + 1] === void 0 ? {} : { relatedAddress: parts[relatedAddressIndex + 1] }
-  };
-}
-function physicalInterfaceScore(name2) {
-  const value = name2.toLowerCase();
-  if (/^(utun|tun|tap|ppp|bridge|awdl|llw|gif|stf|anpi|ap\d|vmnet|veth|docker|br-|vboxnet|lo)/.test(value)) {
-    return void 0;
-  }
-  if (/^(eth|eno|ens|enp)/.test(value)) return 500;
-  if (/^(en|wlan|wl|wifi|wi-fi)/.test(value)) return 450;
-  return 300;
-}
-function isIpv4Family(family) {
-  return family === "IPv4" || family === 4;
-}
-function isUsableIpv4(ip) {
-  const parts = ip.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part2) => !Number.isInteger(part2) || part2 < 0 || part2 > 255)) return false;
-  if (parts[0] === 0 || parts[0] === 127 || parts[0] >= 224) return false;
-  if (parts[0] === 169 && parts[1] === 254) return false;
-  return !isCgnat(ip);
-}
-function isCgnat(ip) {
-  const parts = ip.split(".").map(Number);
-  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
-}
-function isPrivate(ip) {
-  const parts = ip.split(".").map(Number);
-  if (parts.length !== 4) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31;
 }
 
 // src/client-runtime.ts
@@ -24048,7 +24110,7 @@ var ClientModeRuntime = class {
           fetchIceServers: async (connectionId) => iceServersForAttempt(attempt, await this.server.turnCredentials(connectionId)),
           onWebRtcFallback: (error, diagnostics) => {
             webRtcFallback = true;
-            this.logger.warn(attempt === "direct" ? "remote Harness direct WebRTC failed; trying TURN" : "remote Harness TURN WebRTC failed; using relay", {
+            this.logger.warn(attempt === "direct" ? "remote Harness direct WebRTC failed; falling back" : "remote Harness TURN WebRTC failed; using relay", {
               targetDeviceId: shortId2(target2.deviceId),
               attempt,
               reason: diagnosticReason2(error)
@@ -24077,14 +24139,21 @@ var ClientModeRuntime = class {
           stopProgressTimer();
         }
         if (attempt === "relay" || !webRtcFallback) break;
-        await client.close();
-        client = void 0;
-        transport = void 0;
         if (attempt === "turn") {
-          this.logger.info("remote Harness relay fallback re-established", {
+          break;
+        }
+        if (attempt === "direct") {
+          const details = await transport.connectionDetails().catch(() => void 0);
+          if (details?.negotiatedCapabilities.includes("transport.turn") !== true) {
+            break;
+          }
+          this.logger.info("remote Harness direct WebRTC failed; trying TURN", {
             targetDeviceId: shortId2(target2.deviceId)
           });
         }
+        await client.close();
+        client = void 0;
+        transport = void 0;
       }
       if (client === void 0 || transport === void 0) {
         throw new ClientModeError("CONNECTION_FAILED", "Unable to establish a remote transport.", true);

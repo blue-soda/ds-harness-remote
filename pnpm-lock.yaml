@@ -431,7 +431,13 @@ importers:
       '@dsh-remote/protocol':
         specifier: workspace:*
         version: link:../protocol
+      werift:
+        specifier: 0.24.4
+        version: 0.24.4
     devDependencies:
+      '@types/node':
+        specifier: ^22.10.7
+        version: 22.20.1
       typescript:
         specifier: ^5.7.3
         version: 5.9.3

@@ -36,7 +36,7 @@ LAN -> P2P -> TURN -> Relay
                                +---------+
 ```
 
-Remote Server 负责账号授权、设备在线状态、连接协调、WebRTC signaling、短期 TURN credential 下发和 Relay 路由。本仓库只实现 Plugin、Client 与共享协议；Server runtime 位于独立仓库。
+Remote Server 负责账号授权、设备在线状态、连接协调、WebRTC signaling、按连接授权的 STUN/TURN 配置下发和 Relay 路由。本仓库包含 Plugin、Client、共享协议以及自部署 Server（`apps/server`）。
 
 ## 2. 三个网络平面
 
@@ -88,10 +88,10 @@ Control frame 不得包含 Harness 业务明文。Server 需要读取路由信�
 一次连接按以下顺序建立：
 
 1. Host 与 Client 向 Server 建立经过 device credential 认证的出站 WSS。
-2. 双方在 `hello` / `hello.ack` 中协商协议版本、frame limits 与 `transport.*` capability。
-3. Client 请求目标 Host，Server 校验同账号 membership、设备状态和 Host presence。
-4. Server 创建 `connectionId`，通知 Host，并保持该连接的 signaling 与 handshake 转发顺序。
-5. 如果双方和当前运行环境支持 WebRTC，Client 发起 offer/answer/ICE 协商；否则直接选择 Relay。
+2. 双方在 `hello` / `hello.ack` 中协商协议版本、frame limits 与 `transport.*` capability。Server 只回送 Client 已声明且自身支持的 capability；未启用 WebRTC 的 Server 只回送 `transport.relay`。
+3. Client 请求目标 Host，Server 校验同账号 membership、设备状态和 Host presence，并在 Client 请求的传输、Server 支持的传输和 Host 已声明的 capability 之间求交集。
+4. Server 创建 `connectionId`，把协商后的 `preferredTransports` 通知 Host，并保持该连接的 signaling 与 handshake 转发顺序。Host 没有可用 WebRTC 传输时，这次连接直接从 Relay 开始。
+5. 如果本次连接协商到 WebRTC 传输且双方运行环境支持，Client 发起 offer/answer/ICE 协商；否则直接选择 Relay。`connect.accepted` 携带本次连接实际使用的 `transports` 与双方都支持的 `availableTransports`，Client 据此跳过不可能成功的尝试。
 6. Initiator 确认 DataChannel 可用后发送 `transport.selected`。Host 在同一 connection 上确认一致的路径。
 7. 双方通过 Control channel 交换 Noise IK handshake；完成后才开始业务通信。
 
@@ -116,7 +116,7 @@ P2P 使用 ICE/STUN 尝试让 Client 与 Host 直接交换 DataChannel 流量。
 
 ### TURN
 
-当直接 candidate pair 无法连通时，WebRTC 可以使用 Server 下发的短期 TURN credential。TURN 只转发 WebRTC 数据包；其上仍有 DataChannel 的 DTLS 和 DSH Remote 的 Noise E2EE。TURN 服务无法读取 Harness 业务明文。
+当直接 candidate pair 无法连通时，WebRTC 可以使用 Server 按连接下发的 TURN credential。TURN 只转发 WebRTC 数据包；其上仍有 DataChannel 的 DTLS 和 DSH Remote 的 Noise E2EE。TURN 服务无法读取 Harness 业务明文。
 
 ### Relay
 
@@ -130,9 +130,14 @@ Relay 通过已建立的 WSS 转发 Base64URL 编码的 Noise ciphertext。它�
 2. TURN path；
 3. WebSocket Relay。
 
-无法加载 WebRTC runtime、Server 禁用 WebRTC、ICE/TURN 配置获取失败、DataChannel 超时或协商失败时，连接建立流程会清理临时 RTC 状态并回落 Relay。用户选择 Relay-only，或 Host 配置 `forceRelay` 时，双方不尝试 WebRTC。
+无法加载 WebRTC runtime、Server 禁用 WebRTC、Host 未声明对应 capability、ICE/TURN 配置获取失败、DataChannel 超时或协商失败时，连接建立流程会清理临时 RTC 状态并回落 Relay。用户选择 Relay-only，或 Host 配置 `forceRelay` 时，双方不尝试 WebRTC。
 
-这套自动降级主要覆盖**连接建立阶段**。已建立连接在 Wi-Fi/移动网络切换、休眠唤醒或 DataChannel 关闭后的无缝迁移仍在完善；当前安全行为是关闭受影响的 Remote connection，再新建 transport 与 Noise channel，而不是在结果未知时把同一个 mutation 静默重发到另一条路径。
+0.6.6 起，回退路径有两点收敛：
+
+- 安全通道已经在 Relay 上建立后，Client 不会再为了重复同样的失败结果而拆掉它重建 Relay。只有本次连接的 `availableTransports` 确实包含 TURN 时，direct 失败后才会再尝试 TURN。
+- 浏览器工作区的 Server 桥在链路意外关闭后，下次恢复直接使用 Relay，优先在几秒内恢复工作区；后续新建的连接再重新尝试 P2P。DSH Client 的快速重连同样固定使用 Relay，完整重连流程才重新尝试直连。
+
+这套自动降级主要覆盖**连接建立和恢复阶段**。已建立连接在 Wi-Fi/移动网络切换、休眠唤醒或 DataChannel 关闭后不会在旧 Noise channel 上静默改道：安全行为是关闭受影响的 Remote connection，快速用 Relay 重建安全通道，再由官方 UI 重新打开 stream 与读取 history baseline，而不是在结果未知时把同一个 mutation 静默重发到另一条路径。P2P 会在下一次完整新建连接时再次尝试。
 
 ## 6. 防火墙、NAT 与代理
 
@@ -143,6 +148,8 @@ Relay 通过已建立的 WSS 转发 Base64URL 编码的 Noise ciphertext。它�
 ### 获得更好的直连概率
 
 允许 WebRTC/ICE 使用 UDP，并允许访问 Server 返回的 STUN/TURN 地址，可以提高 LAN、P2P 或 TURN 成功率。具体端口由部署侧 ICE 配置决定，本仓库不写死公网 TURN 地址或端口。
+
+当 Server 没有配置 STUN（`DSH_SERVER_STUN_URLS` 为空或未启用 WebRTC）时，共享 werift 工厂会关闭 werift 自带的默认 `stun.l.google.com` 回退，不再额外向公网 STUN 发起查询，也不再为此等待完整的 STUN 超时。
 
 ### 严格企业网络
 
@@ -175,7 +182,7 @@ Host 的 Control WebSocket 支持带 jitter 的指数退避重连。单条逻辑
 4. 再次连接时重新完成 membership/trust 校验、选路和 Noise 握手；
 5. 由官方 Harness UI 重开 stream 并重新读取 history baseline。
 
-当前项目不维护另一套业务 event replay buffer，也不会自动重放结果未知的 Harness mutation。完整的网络切换 UI、心跳/RTT、重连后的 stream 自动重开仍是待完成工作。
+当前项目不维护另一套业务 event replay buffer，也不会自动重放结果未知的 Harness mutation。DSH Client 与浏览器工作区在链路恢复后都会继续显示恢复/重连状态，并在安全通道重建后重新建立原生 stream。
 
 ## 9. 网络可观察性与隐私
 
@@ -190,15 +197,17 @@ Server 的 `hello.rejected` 记录被拒 hello 的 `deviceId`、`role` 与 `clie
 已实现的基础能力：
 
 - Protocol v1 Control/Relay 与 capability 协商；
-- WebRTC offer/answer/ICE、STUN/TURN 短期 credential 接入；
+- Server 的 WebRTC signaling 转发、ICE 候选转发与按连接参与者授权的 STUN/TURN 配置下发；
+- WebRTC offer/answer/ICE 与按连接授权的 STUN/TURN 配置接入；
 - LAN/P2P/TURN 路径识别、DataChannel chunking 与 Relay fallback；
-- Desktop Plugin 和 VS Code Client 的 Adaptive transport 接入；
+- Desktop Plugin、VS Code Client 与自部署 Server 浏览器桥的 Adaptive transport 接入；
+- 浏览器工作区顶部连接状态，与 DSH Client 使用相同的模式与重连语义；
 - 所有路径上的 Noise E2EE 与按 connection 隔离。
 
 仍需完成或扩大验证：
 
 - rc.2/alpha.1/alpha.2 真实 Harness 双机与跨网 E2E；
-- 浏览器工作区不建立 WebRTC P2P/TURN，只通过 Relay 连接 Host；Android 客户端已在 0.6.3 移除；
+- 浏览器到 Server 的浏览器腿仍走 HTTPS/WSS；P2P/TURN 仅用于 Server 到 Host（浏览器工作区）和 Client 到 Host（DSH Client）的链路。Android 客户端已在 0.6.3 移除；
 - 网络切换、休眠/唤醒、长期稳定性和代理环境；
 - control heartbeat、RTT、错误分类和重连后的 stream/history 恢复；
 - 与独立 Server 仓库共享 conformance fixtures。
@@ -212,5 +221,7 @@ Server 的 `hello.rejected` 记录被拒 hello 的 `deviceId`、`role` 与 `clie
 - WebRTC DataChannel：`packages/webrtc/src/rtc-data-channel.ts`
 - Host signaling 与连接管理：`packages/plugin/src/server-connection.ts`
 - Client 连接编排：`packages/plugin/src/client-runtime.ts`
+- Server signaling、ICE 授权与 Relay 转发：`apps/server/src/gateway.ts`
+- Server 浏览器桥：`apps/server/src/remote-web-bff.ts`
 - 规范性协议：[Remote Protocol v1 §10–14](protocol.md#10-control-channel)
 - 尚未完成的验证：[TODO](../TODO.md)

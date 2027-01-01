@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.6 - 2027-01-01
+
+- Make P2P actually usable end to end. The self-hosted Server now enables WebRTC signaling by default, negotiates the intersection of Client-requested, Server-supported and Host-advertised transports, forwards offers/answers/ICE only for links that negotiated a non-Relay path, and returns ICE/TURN configuration only to the two participants of that link. Older Clients that advertise only Relay keep the earlier relay-only behavior.
+- Add `DSH_SERVER_WEBRTC=off`, `DSH_SERVER_STUN_URLS`, `DSH_SERVER_TURN_URLS`, `DSH_SERVER_TURN_USERNAME`, `DSH_SERVER_TURN_CREDENTIAL` and `DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS`. The default STUN list is Google and Cloudflare; TURN is enabled only when a `turn:`/`turns:` URL is configured.
+- `connect.accepted` now carries `transports` and `availableTransports` hints from the Server. The Client skips WebRTC when the link accepted only Relay, never negotiates with a Host that did not advertise the capability, and keeps an already-established Relay fallback instead of tearing it down only to rebuild the same Relay link. A TURN attempt runs only when the link actually negotiated TURN.
+- The Server's browser bridge now uses the same adaptive transport as a DSH Client instead of forcing Relay. Failure to load werift, negotiate WebRTC or fetch ICE configuration falls back to Relay; after an unexpected bridge close, recovery uses Relay first and P2P is retried on the next fresh connection.
+- Show connection status at the top of the browser workspace: mode (`LAN`/`P2P`/`TURN`/`Relay`/reconnecting/offline), Host, route details, WebRTC diagnostics and byte counts. The Server injects a `dsh-remote-link-status` meta and serves a read-only status endpoint, so the browser workspace follows the same status semantics as a DSH Client. The browser still reaches the Server over HTTPS/WSS; P2P applies to the Server-to-Host bridge and the DSH Client-to-Host link.
+- Upgrade both the self-hosted Server and the Host plugin to enable P2P. The npm package contains only the plugin.
+
 ## 0.6.5 - 2027-01-01
 
 - Pin browser and PWA RPCs and streams to the selected Host's local workspace. Preserve incoming links when that device leaves client mode.

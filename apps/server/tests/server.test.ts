@@ -21,6 +21,7 @@ async function start(pass = password, options: {
   account?: string
   registrationCode?: string
   heartbeat?: { intervalMs?: number; peerTimeoutMs?: number }
+  webRtc?: { iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> }
   log?: { file: string; maxBytes?: number; maxFiles?: number }
 } = {}) {
   app = createRemoteServer({
@@ -30,6 +31,7 @@ async function start(pass = password, options: {
     publicUrl: 'http://localhost:8080',
     ...(options.registrationCode === undefined ? {} : { registrationCode: options.registrationCode }),
     ...(options.heartbeat === undefined ? {} : { heartbeat: options.heartbeat }),
+    ...(options.webRtc === undefined ? {} : { webRtc: options.webRtc }),
     ...(options.log === undefined ? {} : { log: options.log }),
   })
   app.server.listen(0, '127.0.0.1'); await once(app.server, 'listening')
@@ -630,4 +632,108 @@ it('re-negotiates Remote Web framing when the Host plugin version changes', asyn
     app.remoteWeb.closeHost(account, h.deviceId)
     vi.restoreAllMocks()
   }
+})
+
+it('negotiates and forwards WebRTC signaling when the Server enables P2P', async () => {
+  await app.close()
+  await start(password, { webRtc: { iceServers: [] } })
+  accountToken = (await request('/auth/login', 'POST', { email: account, password })).data.token
+  const h = await device('host'), c = await device('client')
+  const host = await socket(h), client = await socket(c)
+  expect(await host.next('hello.ack')).toMatchObject({ capabilities: ['transport.p2p', 'transport.relay'], webrtcEnabled: true })
+  expect(await client.next('hello.ack')).toMatchObject({ capabilities: ['transport.p2p', 'transport.relay'], webrtcEnabled: true })
+  client.send('connect.request', { hostDeviceId: h.deviceId, preferredTransports: ['p2p', 'relay'] })
+  const incoming = await host.next('connect.incoming')
+  expect(incoming.preferredTransports).toEqual(['p2p', 'relay'])
+  host.send('connect.accepted', { connectionId: incoming.connectionId })
+  expect(await client.next('connect.accepted')).toMatchObject({
+    connectionId: incoming.connectionId,
+    transports: ['p2p', 'relay'],
+    availableTransports: ['p2p', 'relay'],
+  })
+  client.send('signal.offer', { connectionId: incoming.connectionId, targetDeviceId: h.deviceId, sdp: 'offer-sdp' })
+  expect(await host.next('signal.offer')).toMatchObject({ targetDeviceId: h.deviceId, sdp: 'offer-sdp' })
+  host.send('signal.answer', { connectionId: incoming.connectionId, targetDeviceId: c.deviceId, sdp: 'answer-sdp' })
+  expect(await client.next('signal.answer')).toMatchObject({ targetDeviceId: c.deviceId, sdp: 'answer-sdp' })
+  client.send('signal.ice', {
+    connectionId: incoming.connectionId,
+    targetDeviceId: h.deviceId,
+    candidate: { candidate: 'candidate:1 1 UDP 1 127.0.0.1 1 typ host' },
+  })
+  expect(await host.next('signal.ice')).toMatchObject({ targetDeviceId: h.deviceId })
+  client.send('transport.selected', { connectionId: incoming.connectionId, targetDeviceId: h.deviceId, transport: 'p2p' })
+  expect(await host.next('transport.selected')).toMatchObject({ transport: 'p2p' })
+  host.send('transport.selected', { connectionId: incoming.connectionId, targetDeviceId: c.deviceId, transport: 'p2p' })
+  expect(await client.next('transport.selected')).toMatchObject({ transport: 'p2p' })
+})
+
+it('does not forward WebRTC signaling on a relay-only link', async () => {
+  const ctx = await connection()
+  ctx.client.send('signal.offer', { connectionId: ctx.connectionId, targetDeviceId: ctx.h.deviceId, sdp: 'offer-sdp' })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  expect(ctx.host.messages.some(message => message.type === 'signal.offer')).toBe(false)
+})
+
+it('issues ICE/TURN configuration only to a participant of the link', async () => {
+  await app.close()
+  await start(password, {
+    webRtc: {
+      iceServers: [
+        { urls: 'stun:stun.example.test:3478' },
+        { urls: 'turn:turn.example.test:3478', username: 'turn-user', credential: 'turn-secret' },
+      ],
+    },
+  })
+  accountToken = (await request('/auth/login', 'POST', { email: account, password })).data.token
+  const capabilities = ['transport.lan', 'transport.p2p', 'transport.turn', 'transport.relay']
+  const h = await device('host'), c = await device('client')
+  const host = await socket(h, { capabilities })
+  const client = await socket(c, { capabilities })
+  expect(await host.next('hello.ack')).toMatchObject({ webrtcEnabled: true })
+  expect(await client.next('hello.ack')).toMatchObject({ webrtcEnabled: true })
+  client.send('connect.request', { hostDeviceId: h.deviceId, preferredTransports: ['turn', 'p2p', 'relay'] })
+  const incoming = await host.next('connect.incoming')
+  expect(incoming.preferredTransports).toEqual(['turn', 'p2p', 'relay'])
+  const credentials = (connectionId: string, token: string) => fetch(
+    `${base}/api/v1/turn/credentials?connection_id=${encodeURIComponent(connectionId)}`,
+    { headers: { authorization: `Bearer ${token}` } },
+  )
+  const response = await credentials(incoming.connectionId, h.accessToken)
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({
+    iceServers: [
+      { urls: 'stun:stun.example.test:3478' },
+      { urls: 'turn:turn.example.test:3478', username: 'turn-user', credential: 'turn-secret' },
+    ],
+  })
+  const other = await device('client')
+  expect((await credentials(incoming.connectionId, other.accessToken)).status).toBe(404)
+
+  // A direct-only link gets STUN servers and never the TURN credentials.
+  client.send('connect.request', { hostDeviceId: h.deviceId, preferredTransports: ['p2p', 'relay'] })
+  const direct = await host.next('connect.incoming')
+  const directResponse = await credentials(direct.connectionId, h.accessToken)
+  expect(directResponse.status).toBe(200)
+  expect(await directResponse.json()).toMatchObject({
+    iceServers: [{ urls: 'stun:stun.example.test:3478' }],
+  })
+})
+
+it('reports the browser-workspace link status without starting a bridge', async () => {
+  const h = await device('host')
+  const key = randomBytes(32).toString('base64url')
+  expect((await request('/devices/self/browser-access', 'POST', {
+    hash: createHash('sha256').update(key).digest('hex'),
+  }, h.accessToken)).status).toBe(200)
+  const redeem = await request('/auth/browser-access/redeem', 'POST', { key })
+  const cookie = redeem.headers.get('set-cookie')!.split(';')[0]!
+  const response = await fetch(`${base}/app/remote/${encodeURIComponent(h.deviceId)}/__dsh_remote_link__`, {
+    headers: { cookie },
+  })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({
+    state: 'offline',
+    mode: 'Disconnected',
+    host: { deviceId: h.deviceId, name: h.name },
+  })
 })

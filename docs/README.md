@@ -51,6 +51,8 @@
 
 文档优先级：`protocol.md` 的线协议约束高于示例代码；Server 设计发生变化时必须同步检查协议兼容性和版本号。
 
+2027-01-01 Remote 0.6.6 让 P2P 真正可用：Server 默认启用 WebRTC signaling 与按连接授权的 ICE/TURN 配置；DSH Client 与浏览器工作区 Server 桥都可使用 LAN/P2P/TURN 并回退 Relay；浏览器工作区顶部显示与 DSH Client 一致的连接状态。升级需同时更新 Server 与 Host 插件。
+
 2027-01-01 Remote 0.6.5 修复浏览器工作区路由和会话撤销，增加大消息分片、批量传输和后台轮询控制。详见[浏览器工作区](browser-workspace.md)。
 
 2027-01-01 Remote 0.6.5 收尾：重新兑换链接会撤销短会话及其 WebSocket，Host 插件版本变化后重新协商 `framed`，`protocol.md` 同步分片/批量协议与 Remote Web 限额。

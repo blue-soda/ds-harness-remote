@@ -3,6 +3,17 @@
 按日期追加的验证记录（当时的构建、测试与实机结论）。**当前基线**摘要见 [development.md](development.md) 的
 Validation Baseline 小节；这里保留过程与当时的口径，便于回溯"某个结论是哪次验证得出的"。
 
+### 2027-01-01 Remote 0.6.6
+
+- 自部署 Server 默认启用 WebRTC signaling。`connect.request` 计算 Client 请求、Server 支持与 Host capability 的交集；`connect.accepted` 注入 `transports` / `availableTransports`；只走 Relay 的连接不转发 SDP/ICE；新增 `GET /api/v1/turn/credentials`，只有该连接的 Client 与 Host 可获取，且只在协商到 TURN 时下发 TURN 凭据。
+- DSH Client 跳过 Host 不支持或本次未请求的路径；direct 失败后仅在协商到 TURN 时再试 TURN；已经回退到 Relay 后不再拆除重建。Server 浏览器桥改为加载 werift 并按 `LAN → P2P → TURN → Relay` 尝试；链路意外关闭后的恢复固定使用 Relay。被代理 DSH 页面注入 `dsh-remote-link-status`，浏览器工作区顶部显示与 DSH Client 一致的模式与重连状态。
+- 排查测试时发现 werift 0.24.4 在未配置 STUN 时仍会隐式查询 `stun.l.google.com`；本机多网卡环境下每个 ICE 传输会等待 5 秒 STUN 超时，令 8 秒协商窗口边缘失败。共享 werift 工厂现在在没有 STUN 配置时清除这个隐式 server，只收集 host candidate；回归测试覆盖空列表、仅 TURN 与显式 STUN 三种情况。修复后本机 DataChannel 连接从约 6 秒降到约 0.6 秒，连续多帧测试约 0.4 秒。
+- `pnpm -r check`、`pnpm -r build`、插件包校验通过；`pnpm -r test` **939 通过、3 跳过**（Crypto 7、Protocol 236、browser 1、webrtc 64、client-core 41、vscode 13、Server 80、Plugin 497 / 3 跳过）。新增协议 hints、Server signaling/ICE 权限、浏览器状态、werift 隐式 STUN 回归用例。
+- 最终打包 `artifacts/release/blue-soda-dsh-remote-0.6.6.tgz`（SHA256 `90cba8c9053dc3a1d04534ec7d23678c810cb81f691e67e3d90569f89d971834`，内含 0.6.6）。浏览器顶部的紧凑加密标签使用“Server ↔ Host 加密”，因为浏览器到 Server 仍终止于 HTTPS，端到端加密只覆盖 Server 到 Host 的链路。
+- 最终本地双实例 smoke（DSH 0.4.0-rc.2）：强制 Relay 与 `--auto` 均通过。强制 Relay 时 DSH Client 与浏览器桥都显示 `Relay`；自动模式 DSH Client 为 `LAN`、浏览器桥为 `P2P`，浏览器顶部 `data-connection-mode` 为 `P2P`。面板双向连接、浏览器固定、轮换链接关闭旧 WebSocket、PWA 独立上下文、2 MB 两种上传、Host DSH Web UI 与删除 Host 撤销均通过。
+- 最终本地双实例 smoke（DSH 0.3.0-rc.5）：强制 Relay 与 `--auto` 均通过，模式断言与 0.4.0-rc.2 一致；`session/searchStream` 按版本条件跳过。
+- 本机没有可用的 TURN 服务，TURN 转发路径只验证了配置门控，未验证经 TURN 的真实连接；未部署生产 Server，未验证跨地域 P2P、真实手机或真实网络切换。启用 P2P 需同时更新 Server 与 Host 插件。
+
 ### 2027-01-01 Remote 0.6.5
 
 - 本地双实例测试发现同一设备退出 Client 角色时会连带断开 Host 链路。修复后，面板切回本地不影响浏览器，轮换链接会关闭旧会话的 WebSocket 并拒绝其后续 HTTP 请求。DSH 0.3.0-rc.5、0.4.0-rc.2 双实例均通过。

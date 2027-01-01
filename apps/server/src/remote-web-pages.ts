@@ -30,6 +30,12 @@ export interface RemoteWebContext {
   hostName: string
 }
 
+/** Server-owned path for the browser workspace connection-status JSON. */
+export const REMOTE_WEB_LINK_STATUS_SEGMENT = '/__dsh_remote_link__'
+export function remoteWebLinkStatusPath(hostId: string): string {
+  return `/app/remote/${encodeURIComponent(hostId)}${REMOTE_WEB_LINK_STATUS_SEGMENT}`
+}
+
 /**
  * One installable app for the account; its pages then switch between Hosts.
  *
@@ -103,6 +109,7 @@ export function injectRemoteWebHtml(html: string, context?: RemoteWebContext): s
     for (const [name, content] of [
       ['dsh-remote-host-id', context.hostId],
       ['dsh-remote-host-name', context.hostName],
+      ['dsh-remote-link-status', remoteWebLinkStatusPath(context.hostId)],
     ] as const) {
       const tag = `<meta name="${name}" content="${escapeHtml(content)}">`
       const existing = new RegExp(`<meta\\b[^>]*\\bname\\s*=\\s*["']${name}["'][^>]*>`, 'i')

@@ -86,6 +86,8 @@ export class AdaptiveTransport extends BaseTransport {
   private webrtcEnabled = true
   private serverNegotiateTimeoutMs?: number
   private negotiatedCapabilities: string[] = ['transport.relay']
+  /** The current link's requested transport subset, when the Server supplies it. */
+  private acceptedTransports?: Array<'lan' | 'p2p' | 'turn' | 'relay'>
   private controlFrameLimits: ControlFrameByteLimits = {}
   private connectedAt?: number
   private heartbeatIntervalMs?: number
@@ -102,6 +104,8 @@ export class AdaptiveTransport extends BaseTransport {
 
   async connect(): Promise<void> {
     if (this.socket !== undefined) return
+    this.acceptedTransports = undefined
+    this.negotiatedCapabilities = ['transport.relay']
     this.socket = new WebSocket(this.url)
     this.controlFrameLimits = {}
     this.socket.binaryType = 'arraybuffer'
@@ -258,6 +262,14 @@ export class AdaptiveTransport extends BaseTransport {
         if (typeof payload.connectionId !== 'string' || payload.connectionId.length === 0) {
           throw new Error('connect.accepted did not include a connectionId')
         }
+        if (Array.isArray(payload.availableTransports) && payload.availableTransports.length > 0) {
+          const allowed = new Set<string>(payload.availableTransports.map(transport => `transport.${transport}`))
+          this.negotiatedCapabilities = this.negotiatedCapabilities.filter(capability =>
+            !capability.startsWith('transport.') || allowed.has(capability))
+        }
+        if (Array.isArray(payload.transports) && payload.transports.length > 0) {
+          this.acceptedTransports = [...payload.transports]
+        }
         this.connectionId = payload.connectionId
         void this.negotiate().catch(error => {
           this.failConnection(error instanceof Error ? error : new Error('Adaptive transport negotiation failed'))
@@ -395,6 +407,7 @@ export class AdaptiveTransport extends BaseTransport {
       ? ['relay'] as const
       : this.options.preferredTransports ?? DEFAULT_PREFERRED_TRANSPORTS
     return preferred.filter(transport => {
+      if (this.acceptedTransports !== undefined && !this.acceptedTransports.includes(transport)) return false
       if (transport === 'lan') return this.negotiatedCapabilities.includes('transport.lan')
       if (transport === 'p2p') return this.negotiatedCapabilities.includes('transport.p2p')
       return this.negotiatedCapabilities.includes(`transport.${transport}`)

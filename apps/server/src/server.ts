@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema } from '@dsh-remote/protocol'
+import type { RtcIceServer } from '@dsh-remote/webrtc'
 import { ApiError, Store, equal, hash, secret } from './store.js'
 import { Gateway } from './gateway.js'
 import { ServerLog, type ServerLogOptions } from './log.js'
@@ -16,6 +17,7 @@ import { RemoteWebBff } from './remote-web-bff.js'
 import { RemoteWebIdentityStore } from './remote-web-identity.js'
 import {
   REMOTE_WEB_MANIFEST_PATH,
+  REMOTE_WEB_LINK_STATUS_SEGMENT,
   REMOTE_WEB_REGISTRATION,
   REMOTE_WEB_REGISTRATION_PATH,
   REMOTE_WEB_SERVICE_WORKER,
@@ -64,6 +66,13 @@ export interface Config {
   log?: ServerLogOptions
   /** Control-heartbeat cadence and the peer silence it tolerates; see the Gateway defaults. */
   heartbeat?: { intervalMs?: number; peerTimeoutMs?: number }
+  /**
+   * Node WebRTC signaling. Presence enables LAN/P2P negotiation for DSH
+   * Clients and the Server's Remote Web bridge. TURN is advertised only when
+   * the configured servers include a turn:/turns: URL. Absent disables P2P and
+   * preserves the relay-only behavior.
+   */
+  webRtc?: { iceServers: RtcIceServer[]; fallbackTimeoutMs?: number }
 }
 const loginSchema = z.object({ email: z.string().min(1).max(254), password: z.string().min(1).max(1024) }).strict()
 /** A platform account grant, treated as an opaque bearer value. */
@@ -216,7 +225,7 @@ export function createRemoteServer(config: Config) {
     })
   })
   const log = config.log === undefined ? undefined : new ServerLog(config.log)
-  const gateway = new Gateway(server, store, url.origin, log, config.heartbeat)
+  const gateway = new Gateway(server, store, url.origin, log, config.heartbeat, config.webRtc)
   const serverWebSocketUrl = (): string => {
     const address = server.address()
     if (address === null || typeof address === 'string') throw new Error('Remote Web requires the Server to be listening on a TCP port.')
@@ -230,6 +239,7 @@ export function createRemoteServer(config: Config) {
     gateway,
     identities: new RemoteWebIdentityStore(resolve(dirname(resolve(config.dataFile)), 'remote-web-identities.json')),
     serverWebSocketUrl,
+    ...(config.webRtc === undefined ? {} : { webRtc: config.webRtc }),
     ...(log === undefined ? {} : { log: (event: string, fields?: Record<string, unknown>) => log.info(event, fields) }),
   })
   function descriptor(d: ReturnType<Store['get']>) {
@@ -388,10 +398,29 @@ export function createRemoteServer(config: Config) {
         throw error
       }
       rate(`web:${req.socket.remoteAddress ?? ''}`, rateLimit('web', 1200))
+      if (remoteHost[2] === REMOTE_WEB_LINK_STATUS_SEGMENT) {
+        if (method !== 'GET') throw new ApiError('METHOD_NOT_ALLOWED', 405)
+        res.setHeader('Cache-Control', 'no-store')
+        json(res, 200, await remoteWeb.linkStatus(accountName, hostDeviceId))
+        return
+      }
       await remoteWeb.handleHttp(req, res, accountName, hostDeviceId, remoteHost[2]!, search)
       return
     }
     rate(`api:${req.socket.remoteAddress ?? ''}`, rateLimit('api', 240))
+    if (method === 'GET' && path === '/api/v1/turn/credentials') {
+      // Both peers of an authorized link may fetch the ICE configuration. The
+      // link itself is the authorization boundary; TURN credentials are only
+      // returned when this attempt negotiated TURN.
+      const source = deviceAuth(req)
+      const connectionId = new URL(req.url ?? '/', url).searchParams.get('connection_id')
+      if (connectionId === null || connectionId === '') throw new ApiError('INVALID_MESSAGE')
+      const iceServers = gateway.iceServersFor(source.account, source.descriptor.deviceId, connectionId)
+      if (iceServers === undefined) throw new ApiError('CONNECTION_NOT_FOUND', 404)
+      res.setHeader('Cache-Control', 'no-store')
+      json(res, 200, { iceServers })
+      return
+    }
     if (method === 'POST' && path === '/api/v1/auth/login') {
       rate(`login:${req.socket.remoteAddress ?? ''}`, rateLimit('login', 20))
       // A QR-only deployment refuses password entry outright, so the bound

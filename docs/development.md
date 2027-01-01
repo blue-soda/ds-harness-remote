@@ -92,7 +92,7 @@ node scripts/dsh-local-smoke.mjs "$archive"
 node scripts/dsh-local-smoke.mjs "$archive" --auto
 ```
 
-默认强制 Relay，`--auto` 使用自动选路，以输出的实际传输方式为准。设置 `DSH_SMOKE_PLAYWRIGHT` 为已安装 Playwright 的 `index.mjs` 绝对路径并准备 Chromium，还会在浏览器中关闭首次启动提示，检查状态流、侧栏授权入口、插件详情页设置、Remote 面板的紧凑浏览器工作区入口，以及账号级 PWA 的 Host 管理、Service Worker、manifest、经 Server 代理的 Host DSH WebSocket 流和 Host 的 DSH 前端；同时保存截图。未设置 Playwright 时，长期 Host 链接和 PWA 资源仍通过 HTTP 做冒烟检查。浏览器还会模拟 DSH 仍有会话但 Remote 授权失败、设备列表为空的情况，确认登录按钮可以重试。两端分别通过本地控制接口选择对方，然后通过原生 API 创建会话、读取事件和测试文件，检查工作区环境与流式会话搜索并切回本地。Host 端还会经控制接口生成长期浏览器链接，另一个浏览器兑换后打开 `/app/remote/` 的 Host 管理页，再进入该 Host 的 DSH 前端并确认 Remote 只显示当前 Host；随后通过被代理的 DSH Web 上传一个 2 MB 附件，打开 DSH WebSocket 流，最后在 Host 管理页删除 Host 并验证会话被吊销。上传测试同时覆盖已知 `Content-Length` 与分块请求，验证 `http.write`/`http.end`/`http.head` 的流式转发。运行后进程关闭，测试目录保留，其中包含临时设备凭据、`dsh.log` 和浏览器截图，请勿上传。
+不带 `--auto` 时 Client 强制使用 Relay，并断言输出的实际传输方式为 `Relay`；`--auto` 使用自动选路，并断言 DSH Client 与浏览器工作区 Server 桥实际为 `LAN` 或 `P2P`。Server 以 `webRtc: { iceServers: [] }` 启动，只验证本机直连信令，不依赖公网 STUN。浏览器顶部连接状态也会按同一模式断言（`data-connection-mode`），并打印实际值。设置 `DSH_SMOKE_PLAYWRIGHT` 为已安装 Playwright 的 `index.mjs` 绝对路径并准备 Chromium，还会在浏览器中关闭首次启动提示，检查状态流、侧栏授权入口、插件详情页设置、Remote 面板的紧凑浏览器工作区入口，以及账号级 PWA 的 Host 管理、Service Worker、manifest、经 Server 代理的 Host DSH WebSocket 流和 Host 的 DSH 前端；同时保存截图。未设置 Playwright 时，长期 Host 链接和 PWA 资源仍通过 HTTP 做冒烟检查。浏览器还会模拟 DSH 仍有会话但 Remote 授权失败、设备列表为空的情况，确认登录按钮可以重试。两端分别通过本地控制接口选择对方，然后通过原生 API 创建会话、读取事件和测试文件，检查工作区环境与流式会话搜索并切回本地。Host 端还会经控制接口生成长期浏览器链接，另一个浏览器兑换后打开 `/app/remote/` 的 Host 管理页，再进入该 Host 的 DSH 前端并确认 Remote 只显示当前 Host；随后通过被代理的 DSH Web 上传一个 2 MB 附件，打开 DSH WebSocket 流，最后在 Host 管理页删除 Host 并验证会话被吊销。上传测试同时覆盖已知 `Content-Length` 与分块请求，验证 `http.write`/`http.end`/`http.head` 的流式转发。运行后进程关闭，测试目录保留，其中包含临时设备凭据、`dsh.log` 和浏览器截图，请勿上传。
 
 ### Windows 端到端矩阵（`scripts/remote-e2e.mts`）
 
@@ -121,12 +121,19 @@ node --import tsx/esm scripts/remote-e2e.mts --against=<id|name> browse-codex   
 
 ## Validation Baseline
 
-当前验证基线（2027-01-01，Remote **0.6.5**）
+当前验证基线（2027-01-01，Remote **0.6.6**）
+
+- `pnpm -r check`、插件包校验、`pnpm -r build` 通过；`pnpm -r test` 共 **939 通过、3 跳过**（Crypto 7、Protocol 236、browser 1、webrtc 64、client-core 41、vscode 13、Server 80、Plugin 497 / 3 跳过）。新增 Server WebRTC 信令/ICE 授权、协议 hints、werift 隐式 STUN 修复与浏览器顶部状态回归测试。
+- 0.6.6 的基线是“P2P 真正可用”：自部署 Server 默认启用 WebRTC 信令，DSH Client 与 Server 浏览器桥都按 `LAN → P2P → TURN → Relay` 协商；`connect.accepted` 携带实际 `transports` / `availableTransports`；Relay 回退不再重复建链；浏览器工作区顶部显示与 DSH Client 一致的状态。
+- DSH 0.4.0-rc.2 与 0.3.0-rc.5 的本地双实例验证覆盖自动选路和强制 Relay。自动模式下 DSH Client 与浏览器桥都实际使用 `LAN` 或 `P2P` 的 WebRTC 直连（日志打印 DSH Client 为 `LAN`、浏览器桥为 `P2P`，浏览器顶部对应显示 `P2P`）；强制 Relay 时两处均为 `Relay`。面板双向连接、浏览器选定 Host、退出远程模式、轮换链接、移动端 PWA 上下文和两种 2 MB 上传仍通过。
+- 本机没有可用的 TURN 服务，TURN 路径只验证了配置下发与权限门控，未验证经 TURN 的真实媒体转发。真实跨网络/手机 P2P、跨地域网络切换尚未回归；生产未部署本次 Server 改动。
+- 需同时升级自部署 Server 与 Host 插件才能启用 P2P。只升级 npm 插件包不会改变 Server 的桥接行为。
+
+### 0.6.5 历史记录（2027-01-01）
 
 - `pnpm -r check`、插件包校验、插件及 Server 构建通过。`pnpm -r test` 共 930 通过、3 跳过。
-- 0.6.5 收尾：重新兑换链接会撤销短会话及其 WebSocket；Host 插件版本变化后 Server 重新探测 `framed`；`protocol.md` 已同步分片/批量字段与 Remote Web 限额，并补充对应回归测试。
-- DSH 0.3.0-rc.5 与 0.4.0-rc.2 的本地双实例验证覆盖面板双向连接、浏览器选定 Host、退出远程模式、轮换链接和两种上传。两端还验证了隔离的移动端 Chromium 上下文中从 PWA 启动地址粘贴链接、重新进入和选择 Host。自动选路在本地 Server 上实际使用 Relay。0.6.5 收尾后重新运行了这两端的强制 Relay smoke，均通过；0.3.0-rc.5 的 `session/searchStream` 检查按版本条件跳过。
-- 新版分片需要 Server 和 Host 同时升级。未部署到生产，未验证真实手机和跨地域网络。
+- 收尾：重新兑换链接会撤销短会话及其 WebSocket；Host 插件版本变化后 Server 重新探测 `framed`；`protocol.md` 已同步分片/批量字段与 Remote Web 限额。
+- DSH 0.3.0-rc.5 与 0.4.0-rc.2 的本地双实例验证覆盖面板双向连接、浏览器选定 Host、退出远程模式、轮换链接和两种上传。自动选路当时仍使用 Relay。0.3.0-rc.5 的 `session/searchStream` 检查按版本条件跳过。
 
 ### 0.6.4 历史记录（2027-01-01）
 

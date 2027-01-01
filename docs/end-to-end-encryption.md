@@ -8,6 +8,8 @@ DSH Remote 的 Harness 业务消息始终在 Client 上加密、在 Host 上解�
 
 加密不依赖当前网络路径。无论连接最终使用 LAN、互联网 P2P、TURN 还是 WebSocket Relay，业务层都使用同一条 Noise 安全通道。
 
+**浏览器工作区的边界不同**：浏览器通过 HTTPS/WSS 连接 Remote Server，不直接持有 Host identity key，也不与 Host 建立浏览器到 Host 的端到端加密。Server 是浏览器腿的受信终止点，能看到浏览器请求与 Host DSH Web 的明文；Server 与 Host 之间仍然使用本文的 Noise 通道，P2P/TURN 只改变这一段 Server↔Host 链路的承载。详见[浏览器工作区](browser-workspace.md)。
+
 ```text
 Client
   Harness business message

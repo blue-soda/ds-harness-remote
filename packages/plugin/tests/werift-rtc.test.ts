@@ -206,6 +206,42 @@ describe('werift RTC backend', () => {
     })
   })
 
+  it('clears werift implicit STUN only when no STUN server is configured', () => {
+    const implicitStun = ['stun.l.google.com', 19302]
+    const instances: Array<{ stunServer: unknown }> = []
+    class StubPeerConnection {
+      onicecandidate: unknown = null
+      ondatachannel: unknown = null
+      secureManager = {
+        iceTransports: [{
+          iceGather: {
+            connection: {
+              stunServer: implicitStun as unknown,
+            },
+          },
+        }],
+      }
+
+      constructor() {
+        instances.push(this.secureManager.iceTransports[0]!.iceGather.connection)
+      }
+
+      createDataChannel(): unknown { return {} }
+      async close(): Promise<void> {}
+    }
+    const module = { RTCPeerConnection: StubPeerConnection } as unknown as Parameters<typeof buildWeriftFactory>[0]
+    const factory = buildWeriftFactory(module, { interfaces: {} })
+
+    factory.create({ iceServers: [] }).createDataChannel('dsh', { ordered: true })
+    expect(instances[0]!.stunServer).toBeUndefined()
+
+    factory.create({ iceServers: [{ urls: 'turn:turn.example.test:3478' }] }).createDataChannel('dsh', { ordered: true })
+    expect(instances[1]!.stunServer).toBeUndefined()
+
+    factory.create({ iceServers: [{ urls: 'stun:stun.example.test:3478' }] }).createDataChannel('dsh', { ordered: true })
+    expect(instances[2]!.stunServer).toEqual(implicitStun)
+  })
+
   it('loads and establishes an ordered DataChannel through the adapter', async () => {
     const factory = await loadWeriftFactory()
     expect(factory).toBeDefined()

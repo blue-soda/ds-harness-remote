@@ -3,7 +3,7 @@
 本清单按 2026-09-29 的兼容方向维护：Harness v0.1.1 rc.2 使用官方 ApiProxy，
 v0.1.2 alpha.1–rc.1 使用既有 Typert Remote Gateway，v0.1.5 rc.1 / v0.1.6 alpha.1 / v0.2.0 rc.1 作为 Session V3
 兼容目标。VS Code Client 通过 capability 探测兼容这些 Host carrier；完整 Server、Remote Web 和 Admin 在独立
-Server 仓库实现；本仓库 `apps/server` 提供多账号 Relay Server 和账号级浏览器工作区。
+Server 仓库实现；本仓库 `apps/server` 提供多账号 Server（含 WebRTC signaling、按连接授权的 ICE/TURN 与 Relay）和账号级浏览器工作区。
 
 > **0.6.3 起 Android 客户端已从本仓库移除。** 移动端入口改为账号级浏览器工作区（PWA）。
 > 下文所有 Android 相关条目均为历史记录，不再计划、构建或验收；浏览器工作区见
@@ -144,8 +144,9 @@ Codex 属于同一个 Remote Plugin，但在 Plugin 内保持独立业务领域�
 ## P1：Transport 与恢复
 
 - [ ] 实现 control heartbeat、RTT、最后活动时间和错误分类
-- [x] 完成 WebRTC offer/answer/ICE、STUN/TURN、短期 credential 与 Relay fallback 基础链路
+- [x] 完成 WebRTC offer/answer/ICE、按连接授权的 STUN/TURN 配置与 Relay fallback；0.6.6 起 Server 与浏览器桥也接入
 - [ ] 完善 `connecting -> direct -> relay -> reconnecting -> offline` UI 状态机和网络切换恢复
+- [x] 浏览器工作区顶部连接状态（LAN/P2P/TURN/Relay/重连/离线）与 DSH Client 语义一致
 - [ ] 定义 direct 超时和 Relay fallback，切换中不得重复已提交的 ApiProxy mutation
 - [ ] 重新连接后重开原生 mux/host stream，并由官方 UI 重新获取 history baseline
 
@@ -355,4 +356,3 @@ ApiProxy / Typert Remote contract，不得在 Plugin Host 恢复 `sessions.*`、
   途中另有两个真实但不致命的问题：定制发行版的 `BUNDLED_EXTRA_SPEC = '^0.4.30'` 在版本未发布时会阻塞启动
   （现已发布 ✓）、以及改过 profile 依赖后必须补跑 `dsh-desktop-full.cmd`。完整时间线与证据见
   [`docs/incidents/desktop-welcome-auth-2026-10-08.md`](docs/incidents/desktop-welcome-auth-2026-10-08.md)。
-

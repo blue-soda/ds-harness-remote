@@ -3,7 +3,7 @@
 状态：Draft v0.2（首版发布前，不保留旧业务 RPC 兼容）
 日期：2026-09-10
 协议版本：`1`
-实现状态：**当前仓库实现 Client/Plugin 侧协议与自部署 Server；Server 覆盖账号/设备、Control、Relay 和账号级浏览器工作区（Host 签发的长期浏览器链接 + Host DSH Web 隧道），WebRTC/TURN/Admin 尚未纳入当前实现。Android 客户端已在 0.6.3 移除，本文涉及 Android 的段落均为历史协议说明。**
+实现状态：**当前仓库实现 Client/Plugin 侧协议与自部署 Server；Server 覆盖账号/设备、Control、Relay、WebRTC signaling、按连接授权的 STUN/TURN 配置和账号级浏览器工作区（Host 签发的长期浏览器链接 + Host DSH Web 隧道）。Admin 尚未纳入当前实现。Android 客户端已在 0.6.3 移除，本文涉及 Android 的段落均为历史协议说明。**
 
 ## 0. 文档地位与仓库边界（规范性）
 
@@ -15,7 +15,7 @@
 - Plugin 的 rc.2 ApiProxy tunnel、v0.1.2 alpha.1–rc.1 与 v0.1.5 rc.1 / v0.1.6 alpha.1 Session V3 Typert Remote tunnel、加密、重连和 capability 行为
 - Mock Host/Client 与协议 conformance fixtures
 
-`apps/server` 实现本文的多账号注册/刷新、设备发现、Control 与 Relay；范围见 [自部署 Server](../apps/server/README.md)。主机匹配码、Browser 授权、WebRTC/TURN 与 Admin 尚未纳入当前 Server 实现，不得把未实现的能力声明为可用。
+`apps/server` 实现本文的多账号注册/刷新、设备发现、Control、Relay、WebRTC signaling 与按连接参与者授权的 STUN/TURN 配置；范围见 [自部署 Server](../apps/server/README.md)。主机匹配码、Browser 授权与 Admin 尚未纳入当前 Server 实现，不得把未实现的能力声明为可用。
 
 任何与本文不一致的示例代码都视为未完成实现，不能反向修改协议语义。当前尚未发布，
 旧 Android 业务 RPC 明确不兼容；首版发布后破坏兼容性的变更必须提升协议版本。0.6.3 起 Android 客户端已从本仓库移除，浏览器工作区使用 Host 自己的 DSH Web 前端。
@@ -360,6 +360,24 @@ Server 以摘要查找到对应 Host 与账号，签发 30 天 HttpOnly、`SameS
 - 浏览器会话用于 `/app/remote/` 与 `/app/remote/<hostId>/`；`/app/login` 只重定向到 `/app/remote/`，不提供登录。
 - **DeepSeek token 不进入浏览器。**Server 只在 Host 授权时验证一次 DeepSeek grant，随后丢弃；浏览器始终拿不到 grant。
 - 不能把 Host 密钥、浏览器会话 Cookie 或 DSH 启动 token 写入 URL 查询、页面 HTML、扩展存储或日志（§8.4 的 Host 密钥 URL 片段除外；链接需要长期保留，所以不会在兑换后清除片段）。
+
+### 8.5 浏览器工作区链路状态
+
+Server 在被代理的 DSH HTML 中额外注入 `<meta name="dsh-remote-link-status">`，值为该 Host 的
+链路状态端点。浏览器插件与 DSH Client 一样轮询状态并展示连接模式：
+
+```http
+GET /app/remote/<hostId>/__dsh_remote_link__
+Cookie: <browser session>
+```
+
+该端点只读、不启动新连接，要求有效的浏览器会话；响应 `Cache-Control: no-store`，非 GET
+返回 `METHOD_NOT_ALLOWED`（405）。状态对象包含 `state`（`connecting | connected |
+reconnecting | offline`）、`mode`（`LAN | P2P | TURN | Relay | Disconnected`）、
+`preferredTransports`、可选 `connectionId`、`connectedAt`、`controlChannelState`、`webRtc`
+诊断、字节计数以及 Host 身份信息。`state: connected` 但 `mode: Disconnected` 不会显示为在线。
+该端点返回的是 Server 到 Host 桥接链路的状态；浏览器到 Server 的链路仍是 HTTPS/WSS。
+
 ## 9. 账号授权协议
 
 账号归属是访问边界。每次 Host 或 Client 注册时，Server 为该设备与同账号下所有
@@ -523,6 +541,24 @@ WebRTC DataChannel 建立后，Initiator 必须先发送 `transport.selected`，
 线协议值，双方声明 `transport.lan` capability 时必须端到端保留；Server 仅可为未声明该
 capability、仍只接受 `p2p | turn | relay` 的旧 RC2 Host 将 `lan` 兼容降级为 `p2p`。
 
+Server 0.6.6 起在 `connect.request` 时计算本次连接可用的传输并写入连接状态：
+
+- `transports`：Client 本次请求、Server 支持且 Host 已声明能力的传输交集，按 Client 请求顺序去重；
+- `availableTransports`：Server 支持且 Host 已声明能力的全部传输，不受本次请求顺序限制。
+
+Server 把 `transports` 放进 `connect.incoming.preferredTransports` 发给 Host，并在把 Host 的
+`connect.accepted` 转发给 Client 时注入 `transports` 与 `availableTransports`。这两个字段在
+`connect.accepted` 中均为 optional，旧对端会忽略。Client 使用它们跳过本次不可能成功的尝试：
+如果 `transports` 只包含 Relay，则直接使用 Relay，不启动 WebRTC；TURN 只在
+`availableTransports` 包含 `turn` 时才会被作为 direct 失败后的下一次尝试。Server 在
+`connect.request` 时如果交集为空，必须返回 `CAPABILITY_NOT_SUPPORTED`，不能创建无法承载的链路。
+
+`transport.selected` 可由 Client 或 Host 发起，但必须落在本连接的传输集合内，且发送方与
+目标方都声明了对应 `transport.*` capability。Client 只能选择本次 `transports` 中的值；Host
+只能选择 `availableTransports` 中的值。旧版 Host 的 Host→Client 选路仍按 Host 版本门控。
+`signal.offer` 只允许 Client 发送，`signal.answer` 只允许 Host 发送；当本次连接没有协商到
+任何非 Relay 传输时，Server 忽略 signaling 帧，不为只走 Relay 的连接转发 ICE/SDP。
+
 Host 必须要求 `authorization` 为 `account`，校验 identityKey 格式，并通过受 membership
 保护的设备详情接口确认 Client descriptor。本机已有相同 deviceId 但公钥不同则必须拒绝；
 验证通过后写入/更新本机 pinned peer，并把该 key 与 `connectionId` 绑定，才可返回
@@ -671,6 +707,38 @@ DataChannel 名称：`dsh`，`ordered: true`。即使 WebRTC 已加密，Remote 
 可记录为 LAN；Tailscale `fd7a:115c:a1e0::/48`、`100.64.0.0/10` 等 overlay/CGNAT 地址即使
 以 `host` candidate 出现也必须记录为 P2P。切换 transport 不改变 secure channel peer
 identity；必要时重建 Noise connection 并执行 event resync。
+
+### 14.1 Server 转发与授权
+
+- 0.6.6 起，Server 只在本次连接协商了非 Relay 传输时双向转发 `signal.offer`、
+  `signal.answer` 与 `signal.ice`；只走 Relay 的连接不产生 signaling 流量。
+- offer 只能由 Client 发往 Host，answer 只能由 Host 发往 Client；方向不符返回
+  `INVALID_MESSAGE`。Server 校验 connection 参与者与本次传输集合，不能把 signaling 转发给
+  连接之外的设备。
+- Server 0.6.6 默认启用 WebRTC signaling。部署者可用 `DSH_SERVER_WEBRTC=off` 显式关闭，
+  此时 `hello.ack.capabilities` 只包含 Client 已声明的 `transport.relay`，连接保持原有的
+  relay-only 行为。
+
+### 14.2 ICE/TURN 配置获取
+
+Client 与 Host 通过现有 REST 端点获取本连接的 ICE 配置：
+
+```http
+GET /api/v1/turn/credentials?connection_id=<connectionId>
+Authorization: Bearer <device access token>
+```
+
+只有该 connection 的 Client 与 Host 两个设备可以获取，且必须属于连接所属账号；其他设备或
+已结束的连接返回 `CONNECTION_NOT_FOUND`（404）。响应为 `{ "iceServers": [...] }`，不得缓存
+（`Cache-Control: no-store`）。
+
+- 连接协商了 TURN 时，返回 Server 配置的完整 STUN/TURN 列表；
+- 连接没有协商 TURN 时，只返回 STUN server，不下发 TURN 用户名或凭据；
+- Server 未启用 WebRTC 时，该端点返回 `CONNECTION_NOT_FOUND`（404），连接只能走 Relay。
+
+0.6.6 的 Server 使用部署者通过环境变量配置的 STUN/TURN 服务器与凭据，不动态签发带 TTL 的
+TURN 密码；只有协商到 TURN 的连接参与者能取得这些凭据。部署者应使用专用 TURN 凭据，在泄露
+时轮换，并限制 TURN 服务的可用网段。日志不得记录凭据、SDP 或 ICE candidate 的原始内容。
 
 ## 15. Remote Message Envelope
 

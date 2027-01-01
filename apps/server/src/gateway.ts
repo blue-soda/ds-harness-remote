@@ -1,12 +1,27 @@
 import { randomUUID } from 'node:crypto'
 import type { Server } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
-import { createControlFrame, decodeControlFrame, MAX_CONTROL_FRAME_BYTES, MAX_RELAY_FRAME_BYTES, type ControlFrame, type HelloPayload, type ConnectRequestPayload, type SecureHandshakePayload, type RelayPayload, type TransportSelectedPayload } from '@dsh-remote/protocol'
+import { createControlFrame, decodeControlFrame, MAX_CONTROL_FRAME_BYTES, MAX_RELAY_FRAME_BYTES, type ControlFrame, type HelloPayload, type ConnectAcceptedPayload, type ConnectRequestPayload, type SecureHandshakePayload, type RelayPayload, type SelectedTransport, type TransportSelectedPayload } from '@dsh-remote/protocol'
+import { stunOnlyIceServers, type RtcIceServer } from '@dsh-remote/webrtc'
 import { ApiError, Store } from './store.js'
 import type { ServerLog } from './log.js'
 
 type Peer = { ws: WebSocket; id: string; account: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string }
-type Link = { id: string; account: string; host: string; client: string; stage: 'pending' | 'accepted' | 'handshake' | 'ready'; created: number; counters: Map<string, number> }
+type Link = {
+  id: string; account: string; host: string; client: string
+  stage: 'pending' | 'accepted' | 'handshake' | 'ready'
+  created: number; counters: Map<string, number>
+  /** Data planes this connection attempt requested and both peers negotiated. */
+  transports: SelectedTransport[]
+  /** Every data plane both peers and this Server can use. */
+  availableTransports: SelectedTransport[]
+}
+
+/** Server-side WebRTC signaling configuration. Presence of this object enables P2P negotiation. */
+export interface GatewayWebRtcOptions {
+  iceServers: RtcIceServer[]
+  fallbackTimeoutMs?: number
+}
 
 /**
  * Peer key inside one account. Device ids are only unique per account, so every
@@ -34,6 +49,12 @@ function modernHost(version: string): boolean {
   if (!match) return false
   const [major, minor, patch] = match.slice(1).map(Number)
   return major! > 0 || (minor! > 2 || (minor === 2 && patch! >= 15))
+}
+
+function hasTurnServer(servers: readonly RtcIceServer[]): boolean {
+  return servers.some(server =>
+    (Array.isArray(server.urls) ? server.urls : [server.urls])
+      .some(url => /^turns?:/i.test(url.trim())))
 }
 
 /**
@@ -67,6 +88,7 @@ export function rejectedHelloIdentity(frame: ControlFrame | undefined): Record<s
  */
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000
 const DEFAULT_PEER_TIMEOUT_MS = 45_000
+const DEFAULT_WEBRTC_FALLBACK_TIMEOUT_MS = 8_000
 
 export class Gateway {
   readonly peers = new Map<string, Peer>()
@@ -75,15 +97,20 @@ export class Gateway {
   private heartbeat: ReturnType<typeof setInterval>
   private readonly intervalMs: number
   private readonly peerTimeoutMs: number
+  private readonly serverTransports: SelectedTransport[]
   constructor(
     server: Server,
     private store: Store,
     origin: string,
     private readonly log?: ServerLog,
     heartbeat: { intervalMs?: number; peerTimeoutMs?: number } = {},
+    private readonly webRtc?: GatewayWebRtcOptions,
   ) {
     this.intervalMs = heartbeat.intervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
     this.peerTimeoutMs = heartbeat.peerTimeoutMs ?? DEFAULT_PEER_TIMEOUT_MS
+    this.serverTransports = webRtc === undefined
+      ? ['relay']
+      : ['lan', 'p2p', ...(hasTurnServer(webRtc.iceServers) ? ['turn' as const] : []), 'relay']
     if (this.peerTimeoutMs < this.intervalMs * 2) {
       throw new Error(
         `DSH_SERVER_PEER_TIMEOUT_MS (${this.peerTimeoutMs}) must be at least twice `
@@ -152,6 +179,31 @@ export class Gateway {
     return roles.some(candidate => this.peers.has(peerKey(account, deviceId, candidate)))
   }
 
+  private transportCapabilities(): string[] {
+    return this.serverTransports.map(transport => `transport.${transport}`)
+  }
+
+  private supportsTransport(peer: Peer, transport: SelectedTransport): boolean {
+    return this.serverTransports.includes(transport) && peer.capabilities.includes(`transport.${transport}`)
+  }
+
+  /**
+   * ICE/TURN configuration for one participant of an authorized link.
+   *
+   * Only the two devices on the link may fetch it. TURN credentials are only
+   * returned to a link that actually negotiated the TURN path; direct links
+   * receive STUN servers only.
+   */
+  iceServersFor(account: string, deviceId: string, connectionId: string): RtcIceServer[] | undefined {
+    if (this.webRtc === undefined) return undefined
+    const link = this.links.get(connectionId)
+    if (link === undefined || link.account !== account) return undefined
+    if (link.host !== deviceId && link.client !== deviceId) return undefined
+    return link.transports.includes('turn')
+      ? [...this.webRtc.iceServers]
+      : stunOnlyIceServers(this.webRtc.iceServers)
+  }
+
   /** `id` is a {@link peerKey}: account-scoped, so one account's teardown never touches another's peer. */
   disconnect(id: string, code: string, reason = 'socket-closed'): void {
     const peer = this.peers.get(id)
@@ -209,7 +261,21 @@ export class Gateway {
           })
           clearTimeout(deadline)
           this.store.touch(peer.id, p.clientVersion, p.harnessVersion)
-          this.send(peer, createControlFrame('hello.ack', { protocol: 1, serverVersion: 'self-hosted/0.1.0', connectionSessionId: randomUUID(), heartbeatIntervalMs: this.intervalMs, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES, maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES, capabilities: p.capabilities.includes('transport.relay') ? ['transport.relay'] : [], webrtcEnabled: false, webrtcFallbackTimeoutMs: 1 }))
+          const acceptedCapabilities = this.transportCapabilities().filter(capability => p.capabilities.includes(capability))
+          const webRtcEnabled = acceptedCapabilities.some(capability => capability !== 'transport.relay')
+          this.send(peer, createControlFrame('hello.ack', {
+            protocol: 1,
+            serverVersion: 'self-hosted/0.1.0',
+            connectionSessionId: randomUUID(),
+            heartbeatIntervalMs: this.intervalMs,
+            maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+            maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
+            capabilities: acceptedCapabilities,
+            webrtcEnabled: webRtcEnabled,
+            webrtcFallbackTimeoutMs: webRtcEnabled
+              ? (this.webRtc?.fallbackTimeoutMs ?? DEFAULT_WEBRTC_FALLBACK_TIMEOUT_MS)
+              : 1,
+          }))
           return
         }
         if (this.peers.get(peerKey(peer.account, peer.id, peer.role)) !== peer) throw new ApiError('AUTH_INVALID')
@@ -248,14 +314,21 @@ export class Gateway {
       // Same account only: the host key is scoped to the requesting client's account.
       const host = this.peers.get(peerKey(peer.account, request.hostDeviceId, 'host'))
       if (!host || host.role !== 'host') { this.send(peer, createControlFrame('error', { code: 'HOST_OFFLINE', message: 'Host is offline.', retryable: true })); return }
-      if (!request.preferredTransports.includes('relay') || !peer.capabilities.includes('transport.relay') || !host.capabilities.includes('transport.relay')) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
+      const availableTransports = this.serverTransports.filter(transport =>
+        peer.capabilities.includes(`transport.${transport}`) && host.capabilities.includes(`transport.${transport}`))
+      const requested = [...new Set(request.preferredTransports)]
+      const transports = requested.filter(transport => availableTransports.includes(transport))
+      if (transports.length === 0) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
       const self = this.store.get(peer.id, peer.account).descriptor
       for (const old of this.links.values()) if (old.account === peer.account && (old.client === peer.id || (old.host === host.id && !modernHost(host.version)))) this.drop(old, 'CONNECTION_REPLACED')
       if (this.links.size >= 256) throw new ApiError('RATE_LIMITED')
-      const link: Link = { id: randomUUID(), account: peer.account, host: host.id, client: peer.id, stage: 'pending', created: Date.now(), counters: new Map() }
+      const link: Link = {
+        id: randomUUID(), account: peer.account, host: host.id, client: peer.id, stage: 'pending', created: Date.now(), counters: new Map(),
+        transports, availableTransports,
+      }
       this.links.set(link.id, link)
       this.log?.info('link.created', { connectionId: link.id, hostDeviceId: host.id, clientDeviceId: peer.id })
-      this.send(host, createControlFrame('connect.incoming', { connectionId: link.id, clientDeviceId: peer.id, clientIdentityKey: self.identityKey, authorization: 'account', preferredTransports: ['relay'] }))
+      this.send(host, createControlFrame('connect.incoming', { connectionId: link.id, clientDeviceId: peer.id, clientIdentityKey: self.identityKey, authorization: 'account', preferredTransports: transports }))
       return
     }
     const id = p.connectionId
@@ -271,16 +344,41 @@ export class Gateway {
       this.log?.info(frame.type === 'connect.rejected' ? 'link.rejected' : 'link.accepted', {
         connectionId: link.id, hostDeviceId: link.host, clientDeviceId: link.client,
       })
-      this.send(other, frame)
+      if (frame.type === 'connect.accepted') {
+        const accepted = frame.payload as ConnectAcceptedPayload
+        this.send(other, createControlFrame('connect.accepted', {
+          ...accepted,
+          transports: link.transports,
+          availableTransports: link.availableTransports,
+        }))
+      } else {
+        this.send(other, frame)
+      }
       return
     }
     if (p.targetDeviceId !== otherId || link.stage === 'pending') throw new ApiError('CONNECTION_NOT_FOUND')
     if (frame.type === 'transport.selected') {
-      if (peer.id !== link.client || (frame.payload as TransportSelectedPayload).transport !== 'relay') throw new ApiError('CAPABILITY_NOT_SUPPORTED')
-      if (modernHost(other.version)) this.send(other, frame)
+      const selected = frame.payload as TransportSelectedPayload
+      const allowed = peer.id === link.client ? link.transports : link.availableTransports
+      if (!allowed.includes(selected.transport)
+        || !this.supportsTransport(peer, selected.transport)
+        || !this.supportsTransport(other, selected.transport)) {
+        throw new ApiError('CAPABILITY_NOT_SUPPORTED')
+      }
+      if (peer.id === link.client && !modernHost(other.version)) return
+      this.send(other, frame)
       return
     }
-    if (frame.type.startsWith('signal.')) return // Relay-only negotiation: no signaling forwarding.
+    if (frame.type.startsWith('signal.')) {
+      // Relay-only links have no WebRTC signaling to forward. Real signaling is
+      // only valid after the Host accepted and while this attempt negotiated a
+      // direct path; malformed directions cannot select a transport.
+      if (!link.transports.some(transport => transport !== 'relay')) return
+      if (frame.type === 'signal.offer' && peer.id !== link.client) throw new ApiError('INVALID_MESSAGE')
+      if (frame.type === 'signal.answer' && peer.id !== link.host) throw new ApiError('INVALID_MESSAGE')
+      this.send(other, frame)
+      return
+    }
     if (frame.type === 'secure.handshake') {
       const step = (frame.payload as SecureHandshakePayload).step
       if (step === 1 && peer.id === link.client && link.stage === 'accepted') link.stage = 'handshake'

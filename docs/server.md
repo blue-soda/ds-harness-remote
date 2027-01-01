@@ -2,13 +2,13 @@
 
 状态：Draft v0.1
 日期：2026-08-15
-实现状态：**本仓库 `apps/server` 是本项目维护并部署的自部署 Server；支持账号/设备授权、Control/Noise handshake forwarding、opaque Relay，以及账号级浏览器工作区（Host 签发的长期浏览器链接、Host DSH Web 代理、Host 管理、可安装 PWA）。网页端不做人工登录。WebRTC/TURN/Admin 尚未纳入当前 Server 实现；Android 客户端已在 0.6.3 移除。**
+实现状态：**本仓库 `apps/server` 是本项目维护并部署的自部署 Server；支持账号/设备授权、Control/Noise handshake forwarding、opaque Relay、WebRTC signaling、按连接授权的 STUN/TURN 配置，以及账号级浏览器工作区（Host 签发的长期浏览器链接、Host DSH Web 代理、Host 管理、可安装 PWA）。网页端不做人工登录。Admin 尚未纳入当前 Server 实现；Android 客户端已在 0.6.3 移除。**
 
 ## 0. 仓库边界（规范性）
 
 本文保留 Server 的设计与互操作契约。用户于 2026-09-19 授权在当前仓库实现自部署版本，其运行方式与支持的 API 见 [自部署 Server 说明](../apps/server/README.zh.md)。
 
-实现版本使用环境变量种子账号的多账号模型和 JSON 文件持久化，支持 Control/Noise handshake forwarding/opaque Relay。Web 提供 landing 和 `/app/remote/` 账号级浏览器工作区（可安装 PWA），不提供网页登录；浏览器只能通过 Host 的长期链接进入。后文记录 Server 的完整设计目标，未实现的能力不会被声明为可用。
+实现版本使用环境变量种子账号的多账号模型和 JSON 文件持久化，支持 Control/Noise handshake forwarding/opaque Relay 与 WebRTC signaling。Web 提供 landing 和 `/app/remote/` 账号级浏览器工作区（可安装 PWA），不提供网页登录；浏览器只能通过 Host 的长期链接进入。后文记录 Server 的完整设计目标，未实现的能力不会被声明为可用。
 
 ## 0.1 当前实现补充（2026-12-31）
 
@@ -18,7 +18,7 @@
 - `POST /api/v1/auth/browser-access/redeem`：以 Host 本地密钥兑换 30 天 HttpOnly 浏览器会话；Server 只按摘要查找 Host，不保存密钥明文。
 - `GET /app/remote/`：账号级 Host 管理页；manifest、Service Worker 与注册脚本也位于该路径下。`/app/login` 只重定向到这里，不存在登录页。
 - `DELETE /api/v1/account/devices/<hostDeviceId>`：浏览器会话删除 Host，立即断开连接并吊销其来源浏览器会话。
-- `GET /app/remote/<hostDeviceId>/`：通过 Relay 代理该 Host 的 DSH Web HTTP；WebSocket Upgrade 走同一前缀。被代理的 DSH HTML 会注入 `dsh-remote-host-id` / `dsh-remote-host-name`，插件据此只显示当前已连接的 Host。
+- `GET /app/remote/<hostDeviceId>/`：通过 Noise 加密通道（优先 WebRTC LAN/P2P/TURN，失败回退 Relay）代理该 Host 的 DSH Web HTTP；WebSocket Upgrade 走同一前缀。被代理的 DSH HTML 会注入 `dsh-remote-host-id` / `dsh-remote-host-name` / `dsh-remote-link-status`，插件据此只显示当前已连接的 Host 并展示连接状态。
 - Server 为每个 `(账号, Host)` 维护隐藏的 `Remote Web` 托管设备身份（`remote-web-identities.json`，`0600`），用它与 Host 建立 Noise 加密通道。Host 在本地用 DSH 启动 token 换取 DSH Web Cookie，Server 不接触该 token/Cookie；Host 从响应中移除 `Set-Cookie`。
 - 大于 1 MiB 或长度未知的上传请求使用 loopback 扩展的 `http.write`/`http.end`/`http.head` 流式转发；详见 [protocol.md](protocol.md) 的 Restricted loopback preview 小节。
 - Host 本地密钥为 256 位随机值，`browser-access.key` 权限 `0600`；链接密钥在 URL 片段 `#key=`。重新生成会轮换密钥、吊销旧浏览器会话；删除 Host、重新授权 Host、Host 退出授权或账号密码变更都会吊销相关会话。
@@ -27,9 +27,21 @@
 
 Browser Launcher 的 `POST /api/v1/auth/browser-authorizations/exchange` 仍属于上游完整站点契约，本仓库 Server 不实现。浏览器工作区使用 Host 的长期链接，不需要网页端 OAuth 或 DeepSeek 回调；DeepSeek grant 只由 Host 提交一次用于身份验证，Server 用完即弃。完整流程和信任边界见 [browser-workspace.md](browser-workspace.md)。
 
+### 0.2 当前实现补充（2027-01-01，Remote 0.6.6）
+
+- Server 默认启用 WebRTC signaling。`hello.ack` 只在 Client 已声明且 Server 支持时返回 `transport.lan` / `transport.p2p` / `transport.turn` / `transport.relay`；只声明 Relay 的旧客户端仍保持 Relay-only。
+- `connect.request` 的传输按 Client 请求、Server 支持和 Host capability 求交集；没有交集时返回 `CAPABILITY_NOT_SUPPORTED`。`connect.incoming` 只携带协商结果，`connect.accepted` 注入 `transports` 与 `availableTransports`，避免 Client 尝试 Host 不支持或本次未请求的路径。
+- `signal.offer`、`signal.answer`、`signal.ice` 仅在本次连接协商到非 Relay 传输时转发，且只发给同一 connection 的另一端。只走 Relay 的连接不产生 signaling 流量。
+- 新增 `GET /api/v1/turn/credentials?connection_id=<id>`，仅该连接的 Client 与 Host 可获取；协商到 TURN 时返回完整 STUN/TURN 配置，否则只返回 STUN；连接不存在、已结束或 Server 未启用 WebRTC 时返回 404。响应不缓存。
+- Server 的浏览器桥使用与 DSH Client 相同的 AdaptiveTransport：加载 werift，按 `LAN → P2P → TURN → Relay` 尝试；加载失败、协商失败或链路意外关闭后的恢复直接使用 Relay，后续新建连接再尝试 P2P。浏览器仍通过 HTTPS/WSS 连接 Server，不直接连接 Host。
+- 被代理的 DSH HTML 注入 `dsh-remote-link-status` meta；浏览器工作区通过 `GET /app/remote/<hostId>/__dsh_remote_link__` 读取当前状态并在顶部显示，与 DSH Client 的模式与重连语义一致。
+- 新增环境变量：`DSH_SERVER_WEBRTC=off` 可关闭 P2P；`DSH_SERVER_STUN_URLS`、`DSH_SERVER_TURN_URLS`、`DSH_SERVER_TURN_USERNAME`、`DSH_SERVER_TURN_CREDENTIAL` 配置 ICE 服务；`DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS` 调整等待 WebRTC 的时间。未配置 STUN 时使用 `stun.l.google.com:19302` 与 `stun.cloudflare.com:3478`；TURN 只在 URL 列表含 `turn:`/`turns:` 时启用。
+- 0.6.6 的 TURN 凭据来自部署配置，不是 Server 动态生成的短期密码。请使用专用 TURN 凭据并在泄露时轮换。
+- 生产 Server 需与 Host 插件一起升级才能启用 P2P；浏览器工作区会显示连接模式，P2P 失败时自动回退 Relay。
+
 ## 1. 定位
 
-DSH Remote Server 是一个自部署的**协调与中继服务**。它负责账号授权设备注册、在线状态、连接授权、WebRTC signaling、短期 TURN credential、加密 Relay 和站点管理；它不执行 Harness 任务，也不保存会话明文。
+DSH Remote Server 是一个自部署的**协调与中继服务**。它负责账号授权设备注册、在线状态、连接授权、WebRTC signaling、按连接授权的 STUN/TURN 配置、加密 Relay 和站点管理；它不执行 Harness 任务，也不保存会话明文。
 
 Server、Remote Web 和 Admin 是一个站点：
 
@@ -134,7 +146,7 @@ active membership 且双方账号仍一致时才能：
 - 创建 Host/Client connection。
 - 交换 signaling。
 - 使用 Relay。
-- 请求该 connection 的 TURN credential。
+- 请求该 connection 的 ICE/TURN 配置。
 
 ### Admin
 
@@ -190,7 +202,7 @@ Host/Client private key 始终留在设备本地。
 | `GET` | `/api/v1/devices` | Client | 返回账号内**全部未吊销设备**（不按角色过滤）；每项带 `online`（来自实际连接）与 `hostControl`（来自开关），关闭控制的设备仍列出并标注离线 |
 | `GET` | `/api/v1/devices/{id}` | membership | Host 元数据 |
 | `POST` | `/api/v1/auth/refresh` | refresh token | 旋转 token |
-| `GET` | `/api/v1/turn/credentials` | active connection | 短期 TURN credential |
+| `GET` | `/api/v1/turn/credentials` | active connection participant | 按协商结果返回 STUN/TURN 配置 |
 
 具体 request/response 和错误 envelope 见 [protocol.md](protocol.md)。
 
@@ -267,9 +279,14 @@ Server 必须：
 
 ## 13. TURN
 
-TURN credential 由 `TURN_SECRET` 动态生成，TTL 与 connection 建立窗口匹配。只有 active membership 且处于连接建立阶段的设备可获取。
+0.6.6 的自部署 Server 通过 `DSH_SERVER_STUN_URLS`、`DSH_SERVER_TURN_URLS`、
+`DSH_SERVER_TURN_USERNAME`、`DSH_SERVER_TURN_CREDENTIAL` 配置 ICE 服务，并在
+`GET /api/v1/turn/credentials` 中按本连接协商结果返回。只有该连接的 Client 与 Host 可以获取：
+协商到 TURN 时返回完整配置，否则只返回 STUN server。Server 不返回未配置的凭据，也不把
+ICE 配置发给连接之外的设备。该端点使用部署配置的 TURN 凭据，不是动态 TTL 密码。
 
-Server 不向前端返回 `TURN_SECRET`。Admin 只能看到 TURN URL、是否配置、credential 生成是否正常和可选探测结果。
+上游完整站点设计的 `TURN_SECRET` 动态签发仍属于未来增强，不是当前实现的承诺。部署时应把
+STUN/TURN 配置视为网络元数据：日志中不得记录凭据、SDP 或原始 ICE candidate。
 
 ## 14. 数据模型
 

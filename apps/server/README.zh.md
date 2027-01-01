@@ -2,7 +2,7 @@
 
 [English](README.md) · **中文**
 
-多账号 Remote 中继，环境变量配置种子账号，Web 提供首页和位于 `/app/remote/` 的账号级浏览器工作区（可安装 PWA）。网页端不做人工登录。Server 不包含在 Host 插件 bundle 中，需要单独部署。
+多账号 Remote Server，支持 WebRTC signaling 与端到端加密 Relay；环境变量配置种子账号，Web 提供首页和位于 `/app/remote/` 的账号级浏览器工作区（可安装 PWA）。网页端不做人工登录。Server 不包含在 Host 插件 bundle 中，需要单独部署。
 
 ## 自部署页面
 
@@ -21,7 +21,9 @@ DELETE /api/v1/account/devices/<deviceId>        浏览器会话                
 
 在插件中重新生成会轮换 Host 密钥，并吊销旧密钥打开的全部浏览器会话。删除 Host 会删除设备行、立即断开连接并吊销来源浏览器会话。
 
-账号页 `/app/remote/` 列出该账号下的 Host；`/app/remote/<hostDeviceId>/` 通过 Relay 代理该 Host 自己的 DSH Web UI。PWA 资源是 `/app/remote/manifest.webmanifest`、`/app/remote/sw.js` 和 `/app/remote/remote-web.js`。浏览器拿不到 DeepSeek grant；Server 只验证 Host 提交的 grant 一次，随后丢弃。
+账号页 `/app/remote/` 列出该账号下的 Host；`/app/remote/<hostDeviceId>/` 通过 Server 到 Host 的链路代理该 Host 自己的 DSH Web UI，优先 WebRTC LAN/P2P/TURN，失败时回退 Relay。浏览器本身仍通过 HTTPS/WSS 连接 Server。PWA 资源是 `/app/remote/manifest.webmanifest`、`/app/remote/sw.js` 和 `/app/remote/remote-web.js`。浏览器拿不到 DeepSeek grant；Server 只验证 Host 提交的 grant 一次，随后丢弃。
+
+浏览器工作区顶部显示当前连接模式与线路详情。Server 会注入 `dsh-remote-link-status` meta，并提供只读的 `GET /app/remote/<hostId>/__dsh_remote_link__` 状态端点；该端点需要有效的浏览器会话。
 
 Server 的 Node `requestTimeout` 为 10 分钟，以便流式上传完成；`/app/remote/` 还需要反向代理允许较大的请求体、关闭请求缓冲并设置足够长的读写超时。账号密码变更会吊销该账号的长期浏览器会话。
 
@@ -83,6 +85,25 @@ node --env-file=.env dist/main.js
 
 公网使用 HTTPS 反向代理，并将 `DSH_SERVER_PUBLIC_URL` 设为实际域名；代理需支持 `/ws/v1/connect` 的 WebSocket Upgrade，空闲超时大于 75 秒；`/app/remote/` 同样需要 WebSocket Upgrade、较大的上传请求体和足够长的读写超时。Nginx 示例见 [docs/browser-workspace.md](../../docs/browser-workspace.md)。
 
+## WebRTC / P2P
+
+WebRTC signaling 默认启用。Server 按 Client 请求的传输、Server 支持的传输与 Host 声明的 capability 求交集；没有共同传输时返回 `CAPABILITY_NOT_SUPPORTED`。只有协商到非 Relay 传输的连接才会转发 signaling，且只在连接的两个设备之间转发。只声明 Relay 的旧 Client 保持原有的 relay-only 行为。
+
+浏览器桥（`Remote Web` 身份）与 DSH Client 使用同一套自适应传输：加载 werift 并依次尝试 `LAN → P2P → TURN → Relay`；werift 加载失败或协商失败时直接使用 Relay。链路意外关闭后的恢复先用 Relay，下一次新建连接再尝试 P2P。
+
+`GET /api/v1/turn/credentials?connection_id=<id>` 只对该活动连接的 Client 与 Host 可用。协商到 TURN 的连接返回配置的完整 STUN/TURN 列表；直连连接只返回 STUN；未知、已结束或未启用 WebRTC 的连接返回 404。
+
+| 环境变量 | 用途 / 默认值 |
+| --- | --- |
+| `DSH_SERVER_WEBRTC` | 设为 `off` 关闭 P2P 与 WebRTC signaling；默认启用 |
+| `DSH_SERVER_STUN_URLS` | 逗号分隔的 STUN URL；默认 `stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478`；设为空值表示不下发 STUN |
+| `DSH_SERVER_TURN_URLS` | 逗号分隔的 TURN URL；只有条目以 `turn:` 或 `turns:` 开头时才启用 TURN |
+| `DSH_SERVER_TURN_USERNAME` | 与 TURN URL 配对的用户名 |
+| `DSH_SERVER_TURN_CREDENTIAL` | 与 TURN URL 配对的凭据 |
+| `DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS` | WebRTC 尝试回退 Relay 前的等待时间；默认 8000 |
+
+`DSH_SERVER_STUN_URLS` 为空（或关闭 WebRTC）时，共享 werift 工厂会清除 werift 隐式的 `stun.l.google.com` 回退，只收集 host candidate。0.6.6 使用部署者配置的 TURN 凭据，不动态签发带 TTL 的密码。请使用专用 TURN 凭据并在泄露时轮换。要启用浏览器工作区的 P2P，需同时更新本 Server 与 Host 插件。
+
 ## DeepSeek 账号授权（Host）
 
 Host 使用 **DSH 已登录的 DeepSeek 账号**授权。Server 端点：
@@ -115,7 +136,7 @@ GET {platformOrigin}/auth-api/v0/users/current
 
 ## 功能
 
-- 支持多账号设备注册、凭据刷新、设备发现、Control 与端到端加密 Relay；账号间完全隔离。
+- 支持多账号设备注册、凭据刷新、设备发现、Control、WebRTC signaling、按连接授权的 ICE/TURN 配置与端到端加密 Relay；账号间完全隔离。
 - Host 使用 DSH 已登录的 DeepSeek 账号授权，网页端不做人工登录；浏览器只能通过 Host 的长期链接进入。
 - 单进程运行；持久化保存 `data` 目录。重启后设备凭据保留，浏览器会话有效期为 30 天；修改密码后该账号设备需重新授权。
 

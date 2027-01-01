@@ -2,7 +2,9 @@
 
 [English](compatibility.md) · [更新记录](../CHANGELOG.md)
 
-Remote **0.6.5** 已在 **0.4.0-rc.2** 和 **0.3.0-rc.5** 上通过本地双实例验证。A 的面板连接 B 时，浏览器仍读到 A 的工作区文件。面板退出远程模式后浏览器连接保持在线，轮换链接后旧连接关闭。双向消息分片需要 Server 和 Host 一起升级。下表保留早期验证记录。
+Remote **0.6.6** 已在 **0.4.0-rc.2** 和 **0.3.0-rc.5** 上通过本地双实例验证，自动选路与强制 Relay 两种运行方式均通过。自动模式下 DSH Client 与 Server 浏览器桥都实际协商到 LAN/P2P WebRTC，浏览器工作区顶部显示 `P2P`；强制 Relay 时显示 `Relay`。轮换链接仍会关闭旧的浏览器 WebSocket 并吊销其 HTTP 会话。启用 P2P 需要同时升级自托管 Server 与 Host 插件；只升级 npm 插件包不能改变 Server 桥接方式。下表保留早期验证记录。
+
+Remote **0.6.5** 也在相同的 Harness 版本上通过本地双实例验证。A 的面板连接 B 时，浏览器仍读到 A 的工作区文件；面板退出远程模式后浏览器连接保持在线；轮换链接后旧连接关闭。该版本尚未启用 P2P。
 
 Remote **0.6.3** 使用 DSH **0.4.0-rc.2** 的两个独立 Web 实例完成验证。[DSH 0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5) 沿用 0.6.2 的支持与验证结果，本轮未重跑。建议两端使用相同版本的 DSH 和 Remote。依赖声明允许安装的版本不一定都经过实机验证。
 

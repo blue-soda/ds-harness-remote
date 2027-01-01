@@ -2,7 +2,7 @@
 
 **English** · [中文](README.zh.md)
 
-A multi-account Remote relay with a seed account configured through environment variables and sharing the same JSON-file persistence. Its Web UI includes a landing page and the account-level browser workspace at `/app/remote/` (installable PWA). There is no human web login. The Server is deployed separately from the Host plugin bundle.
+A multi-account Remote server with WebRTC signaling and an encrypted Relay, a seed account configured through environment variables and sharing the same JSON-file persistence. Its Web UI includes a landing page and the account-level browser workspace at `/app/remote/` (installable PWA). There is no human web login. The Server is deployed separately from the Host plugin bundle.
 
 ## Self-hosted Web flow
 
@@ -21,7 +21,9 @@ DELETE /api/v1/account/devices/<deviceId>        browser session                
 
 Regenerating the link in the plugin rotates the Host key, and the next registration drops every browser session opened from the previous key. Deleting the Host removes its device row, drops its live connection and revokes sessions from its link.
 
-The account page at `/app/remote/` lists the account's Hosts; `/app/remote/<hostDeviceId>/` proxies that Host's own DSH Web UI through Relay. The PWA assets are `/app/remote/manifest.webmanifest`, `/app/remote/sw.js` and `/app/remote/remote-web.js`. The browser never receives the DeepSeek grant; the Server only verifies the grant a Host presents and discards it.
+The account page at `/app/remote/` lists the account's Hosts; `/app/remote/<hostDeviceId>/` proxies that Host's own DSH Web UI over the Server-to-Host link, which prefers WebRTC LAN/P2P/TURN and falls back to Relay. The browser itself reaches the Server over HTTPS/WSS. The PWA assets are `/app/remote/manifest.webmanifest`, `/app/remote/sw.js` and `/app/remote/remote-web.js`. The browser never receives the DeepSeek grant; the Server only verifies the grant a Host presents and discards it.
+
+The browser workspace shows the active connection mode and route details at the top. The Server injects a `dsh-remote-link-status` meta and serves `GET /app/remote/<hostId>/__dsh_remote_link__` for that status; the endpoint is read-only and requires the browser session.
 
 The Server's Node `requestTimeout` is ten minutes so streamed uploads can finish; `/app/remote/` also needs reverse-proxy settings that allow large request bodies, disable request buffering and use long read/send timeouts. Changing an account password revokes its long-lived browser sessions.
 
@@ -83,6 +85,25 @@ Open <http://localhost:8080>. Set the same Server URL on your Host and Client. A
 
 For public access, use an HTTPS reverse proxy and set `DSH_SERVER_PUBLIC_URL` to your domain. The proxy must support WebSocket Upgrade at `/ws/v1/connect` with an idle timeout above 75 seconds, and must allow WebSocket Upgrade, large uploads and long request/read timeouts under `/app/remote/` as well. `docs/browser-workspace.md` includes an Nginx example.
 
+## WebRTC / P2P
+
+WebRTC signaling is enabled by default. The Server negotiates the intersection of the transports a Client requests, the transports the Server supports and the capabilities a Host advertises; a connection with no common transport fails with `CAPABILITY_NOT_SUPPORTED`. Signaling is forwarded only for links that negotiated a non-Relay path, and only between the two devices on that link. Older Clients that advertise only Relay keep the relay-only behavior.
+
+The browser bridge (`Remote Web` identity) uses the same adaptive transport as a DSH Client. It loads werift and tries `LAN → P2P → TURN → Relay`; if werift cannot load or negotiation fails, it uses Relay. After an unexpected bridge close, recovery uses Relay first and P2P is retried on the next fresh connection.
+
+`GET /api/v1/turn/credentials?connection_id=<id>` is available only to the Client and Host of that active connection. A link that negotiated TURN receives the configured STUN/TURN list; a direct link receives STUN only; unknown, finished or WebRTC-disabled links return 404.
+
+| Variable | Purpose / default |
+| --- | --- |
+| `DSH_SERVER_WEBRTC` | Set to `off` to disable P2P and WebRTC signaling; enabled by default |
+| `DSH_SERVER_STUN_URLS` | Comma-separated STUN URLs; default `stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478`; an empty value disables STUN entries |
+| `DSH_SERVER_TURN_URLS` | Comma-separated TURN URLs; TURN is advertised only when an entry starts with `turn:` or `turns:` |
+| `DSH_SERVER_TURN_USERNAME` | Username paired with the configured TURN URLs |
+| `DSH_SERVER_TURN_CREDENTIAL` | Credential paired with the configured TURN URLs |
+| `DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS` | Time allowed for a WebRTC attempt before Relay fallback; default 8000 |
+
+When `DSH_SERVER_STUN_URLS` is empty (or WebRTC is disabled), the shared werift factory clears werift's implicit `stun.l.google.com` fallback and gathers only host candidates. 0.6.6 uses operator-configured TURN credentials rather than dynamically issuing TTL passwords. Use dedicated TURN credentials and rotate them on disclosure. To enable P2P for the browser workspace, update both this Server and the Host plugin.
+
 ## DeepSeek account authorization (Host)
 
 A Host authorizes with **the DeepSeek account DSH is already signed in with**. The Server exposes:
@@ -115,7 +136,7 @@ GET {platformOrigin}/auth-api/v0/users/current
 
 ## Features
 
-- Multi-account device registration, credential refresh, device discovery, Control, and end-to-end encrypted Relay; accounts are fully isolated.
+- Multi-account device registration, credential refresh, device discovery, Control, WebRTC signaling, per-link ICE/TURN configuration and end-to-end encrypted Relay; accounts are fully isolated.
 - Host authorization with the DeepSeek account DSH is already using; no human web login. Browsers enter through long-lived Host links.
 - Single-process operation with persistent data. Device credentials survive restarts and browser sessions last 30 days. Changing an account's password requires that account's devices to reauthorize.
 

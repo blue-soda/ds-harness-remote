@@ -4,9 +4,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { ClientSecureTransport, RemoteClientCore } from '@dsh-remote/client-core'
-import { REMOTE_WEB_WS_BYTES, LOOPBACK_MAX_BODY_BYTES, type LoopbackRequest } from '@dsh-remote/protocol'
-import { AdaptiveTransport } from '@dsh-remote/webrtc'
-import type { Gateway } from './gateway.js'
+import { REMOTE_WEB_WS_BYTES, LOOPBACK_MAX_BODY_BYTES, type LoopbackRequest, type RemoteBrowserLinkStatus, type SelectedTransport } from '@dsh-remote/protocol'
+import { AdaptiveTransport, loadWeriftFactory, type RtcConnectionDetails } from '@dsh-remote/webrtc'
+import type { Gateway, GatewayWebRtcOptions } from './gateway.js'
 import type { RemoteWebIdentityStore } from './remote-web-identity.js'
 import {
   injectRemoteWebHtml,
@@ -51,6 +51,7 @@ interface BridgeOptions {
   store: Store
   identities: RemoteWebIdentityStore
   serverWebSocketUrl: () => string
+  webRtc?: GatewayWebRtcOptions
   log?: (event: string, fields?: Record<string, unknown>) => void
 }
 
@@ -74,8 +75,11 @@ function isUnsupportedError(error: unknown): boolean {
 class RemoteWebBridge {
   private core?: RemoteClientCore
   private connecting?: Promise<RemoteClientCore>
+  private transport?: AdaptiveTransport
   private cachedPort?: number
   private cachedHostVersion?: string
+  private preferRelay = false
+  private everConnected = false
   framed = false
   private closed = false
 
@@ -141,6 +145,7 @@ class RemoteWebBridge {
     this.closed = true
     const core = this.core
     this.core = undefined
+    this.transport = undefined
     this.cachedPort = undefined
     this.cachedHostVersion = undefined
     if (core !== undefined) void core.close().catch(() => undefined)
@@ -180,14 +185,22 @@ class RemoteWebBridge {
       identityKey: identity.publicKey,
       clientVersion: 'remote-web',
     }, 'remote-web')
+    const rtcFactory = this.options.webRtc !== undefined && !this.preferRelay
+      ? await loadWeriftFactory({}).catch(() => undefined)
+      : undefined
+    const useWebRtc = rtcFactory !== undefined
     const transport = new AdaptiveTransport(this.options.serverWebSocketUrl(), {
       role: 'client',
       deviceId: identity.deviceId,
       accessToken: credentials.accessToken,
       targetDeviceId: this.options.hostDeviceId,
-      forceRelay: true,
-      preferredTransports: ['relay'],
+      forceRelay: !useWebRtc,
+      preferredTransports: useWebRtc ? configuredPreferredTransports(this.options.webRtc) : ['relay'],
+      ...(useWebRtc
+        ? { rtcFactory, fetchIceServers: async () => this.options.webRtc?.iceServers ?? [] }
+        : {}),
     })
+    this.transport = transport
     const secure = new ClientSecureTransport(
       transport,
       { deviceId: identity.deviceId, publicKey: identity.publicKey, privateKey: identity.privateKey },
@@ -197,21 +210,26 @@ class RemoteWebBridge {
     core.onClose(() => {
       if (this.core === core) {
         this.core = undefined
+        this.transport = undefined
         this.cachedPort = undefined
         this.cachedHostVersion = undefined
+        if (!this.closed) this.preferRelay = true
       }
     })
     try {
       await core.connect()
     } catch (error) {
+      this.transport = undefined
       await core.close().catch(() => undefined)
       throw error
     }
     if (this.closed) {
+      this.transport = undefined
       await core.close().catch(() => undefined)
       throw new Error('The Remote Web bridge was closed while connecting.')
     }
     this.core = core
+    this.everConnected = true
     this.options.log?.('remote-web.connected', { hostDeviceId: this.options.hostDeviceId })
     return core
   }
@@ -219,10 +237,82 @@ class RemoteWebBridge {
   private async reset(core: RemoteClientCore): Promise<void> {
     if (this.core === core) {
       this.core = undefined
+      this.transport = undefined
       this.cachedPort = undefined
       this.cachedHostVersion = undefined
+      if (!this.closed) this.preferRelay = true
     }
     await core.close().catch(() => undefined)
+  }
+
+  /** Read-only link status for the browser workspace header; never starts a connection. */
+  async status(): Promise<Omit<RemoteBrowserLinkStatus, 'host'>> {
+    const preferred = configuredPreferredTransports(this.options.webRtc, this.preferRelay)
+    if (this.closed) return { state: 'offline', mode: 'Disconnected', preferredTransports: preferred }
+    const core = this.core
+    const transport = this.transport
+    if (core !== undefined && transport !== undefined) {
+      const stats = core.getStats()
+      const details = await transport.connectionDetails().catch(() => undefined)
+      const available = details === undefined
+        ? undefined
+        : details.negotiatedCapabilities
+          .filter(capability => capability.startsWith('transport.'))
+          .map(capability => capability.slice('transport.'.length))
+          .filter(isTransportName)
+      return {
+        state: stats.connected ? 'connected' : (this.everConnected ? 'reconnecting' : 'connecting'),
+        mode: stats.mode,
+        preferredTransports: available === undefined ? preferred : preferred.filter(transport => available.includes(transport)),
+        ...(details?.connectionId === undefined ? {} : { connectionId: details.connectionId }),
+        ...(details?.connectedAt === undefined ? {} : { connectedAt: details.connectedAt }),
+        ...(details?.controlChannelState === undefined ? {} : { controlChannelState: details.controlChannelState }),
+        ...(details?.webRtc === undefined ? {} : { webRtc: remoteWebRtcStatus(details.webRtc) }),
+        bytesSent: stats.bytesSent,
+        bytesReceived: stats.bytesReceived,
+      }
+    }
+    return {
+      state: this.connecting !== undefined
+        ? (this.everConnected ? 'reconnecting' : 'connecting')
+        : 'offline',
+      mode: 'Disconnected',
+      preferredTransports: preferred,
+    }
+  }
+}
+
+function isTransportName(value: string): value is SelectedTransport {
+  return value === 'lan' || value === 'p2p' || value === 'turn' || value === 'relay'
+}
+
+function configuredPreferredTransports(
+  webRtc: GatewayWebRtcOptions | undefined,
+  preferRelay = false,
+): SelectedTransport[] {
+  if (webRtc === undefined || preferRelay) return ['relay']
+  const hasTurn = webRtc.iceServers.some(server =>
+    (Array.isArray(server.urls) ? server.urls : [server.urls])
+      .some(url => /^turns?:/i.test(url.trim())))
+  return ['lan', 'p2p', ...(hasTurn ? ['turn' as const] : []), 'relay']
+}
+
+function remoteWebRtcStatus(details: RtcConnectionDetails): NonNullable<RemoteBrowserLinkStatus['webRtc']> {
+  return {
+    ...(details.mode === undefined ? {} : { mode: details.mode }),
+    connectionState: details.connectionState,
+    iceConnectionState: details.iceConnectionState,
+    ...(details.dataChannelState === undefined ? {} : { dataChannelState: details.dataChannelState }),
+    ...(details.localCandidateType === undefined ? {} : { localCandidateType: details.localCandidateType }),
+    ...(details.remoteCandidateType === undefined ? {} : { remoteCandidateType: details.remoteCandidateType }),
+    ...(details.localAddress === undefined ? {} : { localAddress: details.localAddress }),
+    ...(details.remoteAddress === undefined ? {} : { remoteAddress: details.remoteAddress }),
+    ...(details.protocol === undefined ? {} : { protocol: details.protocol }),
+    ...(details.relayProtocol === undefined ? {} : { relayProtocol: details.relayProtocol }),
+    ...(details.currentRoundTripTimeMs === undefined ? {} : { currentRoundTripTimeMs: details.currentRoundTripTimeMs }),
+    ...(details.availableOutgoingBitrate === undefined ? {} : { availableOutgoingBitrate: details.availableOutgoingBitrate }),
+    ...(details.bytesSent === undefined ? {} : { bytesSent: details.bytesSent }),
+    ...(details.bytesReceived === undefined ? {} : { bytesReceived: details.bytesReceived }),
   }
 }
 
@@ -231,6 +321,7 @@ export interface RemoteWebBffOptions {
   gateway: Gateway
   identities: RemoteWebIdentityStore
   serverWebSocketUrl: () => string
+  webRtc?: GatewayWebRtcOptions
   log?: (event: string, fields?: Record<string, unknown>) => void
 }
 
@@ -254,6 +345,32 @@ export class RemoteWebBff {
     bridge.close()
   }
 
+  /** Snapshot for the browser workspace's top-bar connection status. */
+  async linkStatus(account: string, hostDeviceId: string): Promise<RemoteBrowserLinkStatus> {
+    let host: RemoteBrowserLinkStatus['host'] = { deviceId: hostDeviceId, name: hostDeviceId }
+    try {
+      const descriptor = this.options.store.get(hostDeviceId, account).descriptor
+      host = {
+        deviceId: descriptor.deviceId,
+        name: descriptor.name,
+        ...(descriptor.platform === undefined ? {} : { platform: descriptor.platform }),
+      }
+    } catch {
+      // The Host may just have been removed; the browser session is already
+      // being closed by the account/session path.
+    }
+    const bridge = this.bridges.get(`${account}\0${hostDeviceId}`)
+    if (bridge === undefined) {
+      return {
+        state: 'offline',
+        mode: 'Disconnected',
+        preferredTransports: configuredPreferredTransports(this.options.webRtc),
+        host,
+      }
+    }
+    return { ...await bridge.status(), host }
+  }
+
   close(): void {
     for (const bridge of this.bridges.values()) bridge.close()
     this.bridges.clear()
@@ -272,6 +389,7 @@ export class RemoteWebBff {
       store: this.options.store,
       identities: this.options.identities,
       serverWebSocketUrl: this.options.serverWebSocketUrl,
+      webRtc: this.options.webRtc,
       log: this.options.log,
     })
     this.bridges.set(key, bridge)

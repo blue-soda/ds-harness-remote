@@ -10,6 +10,7 @@ import { CONTROL_RPC_PREFIX, STATUS_STREAM_PATH } from './control-route.js'
 import { createStatusFeed, type StatusFeed } from './status-stream.js'
 import { DEFAULT_REMOTE_SERVER_URL } from './defaults.js'
 import { authorizationStillNeeded } from './panel-authorization.js'
+import type { RemoteBrowserLinkStatus } from '@dsh-remote/protocol'
 
 declare global {
   interface Window {
@@ -164,6 +165,8 @@ interface RemoteDevice {
 interface RemoteBrowserContext {
   hostId: string
   hostName: string
+  /** Server-owned JSON endpoint for the Server-to-Host link status. */
+  linkStatusUrl?: string
 }
 
 function remoteBrowserContext(): RemoteBrowserContext | undefined {
@@ -174,7 +177,59 @@ function remoteBrowserContext(): RemoteBrowserContext | undefined {
     ?.trim() ?? ''
   const hostId = read('dsh-remote-host-id')
   const hostName = read('dsh-remote-host-name')
-  return hostId === '' || hostName === '' ? undefined : { hostId, hostName }
+  const linkStatusUrl = read('dsh-remote-link-status')
+  return hostId === '' || hostName === ''
+    ? undefined
+    : { hostId, hostName, ...(linkStatusUrl === '' ? {} : { linkStatusUrl }) }
+}
+
+function offlineBrowserLinkStatus(context: RemoteBrowserContext): RemoteBrowserLinkStatus {
+  return {
+    state: 'offline',
+    mode: 'Disconnected',
+    preferredTransports: [],
+    host: { deviceId: context.hostId, name: context.hostName },
+  }
+}
+
+function isRemoteBrowserLinkStatus(value: unknown): value is RemoteBrowserLinkStatus {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  if (record.state !== 'connecting' && record.state !== 'connected'
+    && record.state !== 'reconnecting' && record.state !== 'offline') return false
+  if (record.mode !== 'LAN' && record.mode !== 'P2P' && record.mode !== 'TURN'
+    && record.mode !== 'Relay' && record.mode !== 'Disconnected') return false
+  if (!Array.isArray(record.preferredTransports)) return false
+  const host = record.host
+  return typeof host === 'object' && host !== null
+    && typeof (host as { deviceId?: unknown }).deviceId === 'string'
+    && typeof (host as { name?: unknown }).name === 'string'
+}
+
+function createBrowserLinkFeed(
+  url: string,
+  context: RemoteBrowserContext,
+): StatusFeed<RemoteBrowserLinkStatus> {
+  return createStatusFeed<RemoteBrowserLinkStatus>({
+    url: '',
+    stream: false,
+    visibility: document,
+    pollIntervalMs: 4_000,
+    readStatus: async () => {
+      try {
+        const response = await fetch(url, {
+          headers: { accept: 'application/json' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        if (!response.ok) return offlineBrowserLinkStatus(context)
+        const payload: unknown = await response.json()
+        return isRemoteBrowserLinkStatus(payload) ? payload : offlineBrowserLinkStatus(context)
+      } catch {
+        return offlineBrowserLinkStatus(context)
+      }
+    },
+  })
 }
 
 interface RemoteDirectoryEntry {
@@ -459,6 +514,11 @@ const en = {
   remoteWebRotate: 'Regenerate',
   remoteWebRotateConfirm: 'Old links stop working.',
   remoteWebCopyFailed: 'Could not copy the link.',
+  browserLinkServer: 'Remote Server link',
+  browserLinkServerDetail: 'The browser reaches the Remote Server over HTTPS.',
+  browserLinkShortEncrypted: 'Server ↔ Host encrypted',
+  browserLinkEncrypted: 'The browser reaches the Remote Server over HTTPS; the Server-to-Host leg keeps application data end-to-end encrypted.',
+  browserBridgeControl: 'Server ↔ Host control',
   browserWorkspaceConnected: 'Connected to {name} Host',
   chooseHost: 'Host',
   chooseDirectory: 'Working directory',
@@ -749,6 +809,11 @@ const zh: Record<keyof typeof en, string> = {
   remoteWebRotate: '重新生成',
   remoteWebRotateConfirm: '旧链接将失效。',
   remoteWebCopyFailed: '复制链接失败。',
+  browserLinkServer: 'Remote Server 连接',
+  browserLinkServerDetail: '浏览器通过 HTTPS 连接 Remote Server。',
+  browserLinkShortEncrypted: 'Server ↔ Host 加密',
+  browserLinkEncrypted: '浏览器通过 HTTPS 连接 Remote Server；Server 到 Host 的线路保持业务数据端到端加密。',
+  browserBridgeControl: 'Server ↔ Host 控制通道',
   browserWorkspaceConnected: '已连接 {name} Host',
   chooseHost: '主机',
   chooseDirectory: '工作目录',
@@ -3423,6 +3488,161 @@ function CodexConnectionDetails(props: {
         React.createElement('p', null, t('connectionRouteEncrypted')))))
     }
 
+    function RemoteBrowserLinkHeader(props: {
+      browserLinkFeed: StatusFeed<RemoteBrowserLinkStatus>
+      hostName: string
+      hostId: string
+      t: Translate
+    }): unknown {
+      const { t } = props
+      const status = React.useSyncExternalStore(
+        props.browserLinkFeed.subscribe,
+        props.browserLinkFeed.getSnapshot,
+        props.browserLinkFeed.getSnapshot,
+      )
+      const [routeOpen, setRouteOpen] = React.useState(false)
+      React.useEffect(() => {
+        if (!routeOpen) return
+        const closeOnEscape = (event: KeyboardEvent): void => {
+          if (event.key === 'Escape') setRouteOpen(false)
+        }
+        document.addEventListener('keydown', closeOnEscape)
+        return () => document.removeEventListener('keydown', closeOnEscape)
+      }, [routeOpen])
+      if (status === undefined) return null
+      const transport = status.mode
+      const networkOnline = status.state === 'connected' && transport !== 'Disconnected'
+      const reconnecting = status.state === 'connecting' || status.state === 'reconnecting'
+      const networkLabel = transport === 'P2P'
+        ? t('remoteNetworkP2p')
+        : transport === 'TURN'
+          ? t('remoteNetworkTurn')
+          : transport === 'Relay'
+            ? t('remoteNetworkRelay')
+            : transport === 'LAN'
+              ? t('remoteNetworkLan')
+              : t('remoteNetworkOffline')
+      const routeVia = transport === 'P2P'
+        ? t('connectionRouteP2p')
+        : transport === 'TURN'
+          ? t('connectionRouteTurn')
+          : transport === 'Relay'
+            ? t('connectionRouteRelay')
+            : t('connectionRouteLan')
+      const routeViaDetail = transport === 'P2P'
+        ? t('connectionRouteP2pDetail')
+        : transport === 'TURN'
+          ? t('connectionRouteTurnDetail')
+          : transport === 'Relay'
+            ? t('connectionRouteRelayDetail')
+            : t('connectionRouteLanDetail')
+      const detailValue = (value: string | number | undefined): string => value === undefined || value === ''
+        ? t('notProvided')
+        : String(value)
+      const candidateLabel = (value: string | undefined): string => value === 'host'
+        ? t('candidateHost')
+        : value === 'srflx'
+          ? t('candidateSrflx')
+          : value === 'prflx'
+            ? t('candidatePrflx')
+            : value === 'relay'
+              ? t('candidateRelay')
+              : detailValue(value)
+      const fact = (label: string, value: string, mono = false): unknown => React.createElement('div', null,
+        React.createElement('dt', null, label),
+        React.createElement('dd', { className: mono ? 'isMono' : undefined, title: mono ? value : undefined }, value))
+      const controlStateLabel = status.controlChannelState === 'connecting'
+        ? t('controlStateConnecting')
+        : status.controlChannelState === 'open'
+          ? t('controlStateOpen')
+          : status.controlChannelState === 'closing'
+            ? t('controlStateClosing')
+            : status.controlChannelState === 'closed'
+              ? t('controlStateClosed')
+              : t('notProvided')
+      const host = status.host
+      const preferred = status.preferredTransports.length === 0
+        ? t('notProvided')
+        : status.preferredTransports.map(value => transportLabel(value, t)).join(' → ')
+      const webRtc = status.webRtc
+      return React.createElement('div', {
+        className: 'dshRemoteSessionHeader',
+        role: 'status',
+        'data-connection-mode': transport,
+      },
+      React.createElement('svg', {
+        viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      }, React.createElement('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }), React.createElement('path', { d: 'M8 21h8M12 17v4' })),
+      React.createElement('span', { className: 'dshRemoteModePrefix' }, t('remoteWebTitle')),
+      React.createElement('span', { className: 'dshRemoteSessionTarget' }, host.name || props.hostName),
+      React.createElement('button', {
+        type: 'button',
+        className: `dshRemoteNetwork${reconnecting ? ' isReconnecting' : networkOnline ? ' isOnline' : ' isOffline'}`,
+        title: t('connectionRouteTitle'),
+        disabled: reconnecting ? false : !networkOnline,
+        'aria-haspopup': 'dialog',
+        'aria-expanded': routeOpen,
+        onClick: () => setRouteOpen(value => !value),
+      }, React.createElement('i', { 'aria-hidden': true }),
+      reconnecting
+        ? t(status.state === 'connecting' ? 'connecting' : 'reconnecting')
+        : networkLabel),
+      networkOnline ? React.createElement('span', { className: 'dshRemoteEncrypted' }, t('browserLinkShortEncrypted')) : null,
+      !routeOpen ? null : React.createElement('div', {
+        className: 'dshRemoteRouteBackdrop',
+        role: 'presentation',
+        onMouseDown: (event: MouseEvent) => { if (event.target === event.currentTarget) setRouteOpen(false) },
+      }, React.createElement('section', {
+        className: 'dshRemoteRoutePanel',
+        role: 'dialog',
+        'aria-label': t('connectionRouteTitle'),
+      }, React.createElement('header', null,
+        React.createElement('strong', null, t('connectionRouteTitle')),
+        React.createElement('button', { type: 'button', 'aria-label': t('close'), onClick: () => setRouteOpen(false) }, '×')),
+      React.createElement('ol', null,
+        React.createElement('li', null,
+          React.createElement('small', null, t('connectionRouteFrom')),
+          React.createElement('strong', null, t('connectionRouteCurrentDevice')),
+          React.createElement('span', null, t('browserLinkServerDetail'))),
+        React.createElement('li', null,
+          React.createElement('small', null, t('connectionRouteVia')),
+          React.createElement('strong', null, routeVia),
+          React.createElement('span', null, routeViaDetail)),
+        React.createElement('li', null,
+          React.createElement('small', null, t('connectionRouteTo')),
+          React.createElement('strong', null, host.name || props.hostName),
+          React.createElement('span', null, `${host.platform === undefined || host.platform === '' ? '' : `${host.platform} · `}${shortDeviceId(host.deviceId)}`))),
+      React.createElement('section', { className: 'dshRemoteRouteSection' },
+        React.createElement('h3', null, t('connectionDetailsConnection')),
+        React.createElement('dl', null,
+          fact(t('connectionId'), detailValue(status.connectionId), true),
+          fact(t('connectedAt'), status.connectedAt === undefined ? t('notProvided') : formatLocalTime(status.connectedAt)),
+          fact(t('preferredTransports'), preferred),
+          fact(t('browserLinkServer'), window.location.origin, true),
+          fact(t('browserBridgeControl'), controlStateLabel))),
+      webRtc === undefined ? null : React.createElement('section', { className: 'dshRemoteRouteSection' },
+        React.createElement('h3', null, t('connectionDetailsWebRtc')),
+        React.createElement('dl', null,
+          fact(t('peerState'), `${webRtc.connectionState} · ICE ${webRtc.iceConnectionState}`),
+          fact(t('dataChannel'), detailValue(webRtc.dataChannelState)),
+          fact(t('localCandidate'), candidateLabel(webRtc.localCandidateType)),
+          fact(t('remoteCandidate'), candidateLabel(webRtc.remoteCandidateType)),
+          fact(t('localAddress'), detailValue(webRtc.localAddress), true),
+          fact(t('remoteAddress'), detailValue(webRtc.remoteAddress), true),
+          fact(t('networkProtocol'), detailValue(webRtc.protocol?.toUpperCase())),
+          fact(t('relayProtocol'), detailValue(webRtc.relayProtocol?.toUpperCase())),
+          fact(t('roundTripTime'), webRtc.currentRoundTripTimeMs === undefined
+            ? t('notProvided')
+            : `${webRtc.currentRoundTripTimeMs.toLocaleString()} ms`),
+          fact(t('availableBitrate'), webRtc.availableOutgoingBitrate === undefined
+            ? t('notProvided')
+            : formatBitrate(webRtc.availableOutgoingBitrate)),
+          fact(t('bytesSent'), webRtc.bytesSent === undefined ? t('notProvided') : formatByteSize(webRtc.bytesSent)),
+          fact(t('bytesReceived'), webRtc.bytesReceived === undefined ? t('notProvided') : formatByteSize(webRtc.bytesReceived)))),
+      React.createElement('p', null, t('browserLinkEncrypted')))))
+    }
+
     function hideLocalSessionActions(): () => void {
       const selector = 'button,a,[role="button"]'
       const hiddenAttribute = 'data-dsh-remote-hidden-action'
@@ -3623,6 +3843,12 @@ function CodexConnectionDetails(props: {
           }),
       })
       ctx.effect(() => () => statusFeed.close(), 'ds-harness-remote: status stream')
+      const browserContext = remoteWeb ? remoteBrowserContext() : undefined
+      const browserLinkUrl = browserContext?.linkStatusUrl
+      const browserLinkFeed = browserContext !== undefined && browserLinkUrl !== undefined
+        ? createBrowserLinkFeed(browserLinkUrl, browserContext)
+        : undefined
+      ctx.effect(() => () => browserLinkFeed?.close(), 'ds-harness-remote: browser link status')
       // The fallback answers remote data from the local shell, so a reconnect can leave the renderer
       // holding the local list it read while the peer was away - which is why the remote view stays
       // broken until the page is reloaded. Re-reading the Host-authoritative list as soon as a
@@ -3798,6 +4024,15 @@ function CodexConnectionDetails(props: {
         locale: localeNamespace,
         inject: () => ({ control, statusFeed }),
       }, RemoteSessionHeaderAction))
+      if (browserLinkFeed !== undefined && browserContext !== undefined) {
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'ds-harness-remote-browser-link',
+          order: 21,
+          locale: localeNamespace,
+          inject: () => ({ browserLinkFeed, hostName: browserContext.hostName, hostId: browserContext.hostId }),
+        }, RemoteBrowserLinkHeader))
+      }
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action',
         id: 'ds-harness-remote-workspace',

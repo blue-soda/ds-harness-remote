@@ -2,7 +2,9 @@
 
 [中文](compatibility.zh.md) · [Changelog](../CHANGELOG.md)
 
-Remote **0.6.5** passed local two-profile tests on **0.4.0-rc.2** and **0.3.0-rc.5**. With Host A's panel connected to B, the browser read A's own workspace file and kept its socket when A returned to local mode. Rotating A's link closed the old connection. Upgrade both Server and Host for bidirectional fragmentation. The table below records the earlier baseline.
+Remote **0.6.6** passed local two-profile tests on **0.4.0-rc.2** and **0.3.0-rc.5**, with both automatic and forced-Relay runs. In automatic mode the DSH Client and the Server's browser bridge negotiated a real LAN/P2P WebRTC path, and the browser workspace header reported `P2P`; forced Relay reported `Relay`. Rotating a link still closed the old browser WebSocket and revoked its HTTP access. Upgrade both the self-hosted Server and the Host plugin to enable P2P; the npm plugin package alone cannot change the Server's bridge. The table below records the earlier baseline.
+
+Remote **0.6.5** passed local two-profile tests on the same Harness versions. With Host A's panel connected to B, the browser read A's own workspace file and kept its socket when A returned to local mode. Rotating A's link closed the old connection. That release did not enable P2P.
 
 Remote **0.6.3** was tested with two isolated Web profiles running DSH **0.4.0-rc.2**. The [DSH 0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5) support retained from 0.6.2 was not re-run in this round. Use the same DSH and Remote versions on both peers when possible. A peer dependency range alone does not establish runtime compatibility.
 

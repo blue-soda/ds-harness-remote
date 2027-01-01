@@ -46,6 +46,9 @@ const password = randomUUID()
 const serverUrl = 'http://127.0.0.1:63701'
 const app = createRemoteServer({
   account: email, password, dataFile: join(run, 'server.json'), publicUrl: serverUrl, oauth: { provider: 'off' },
+  // Local LAN candidates need no STUN; enabling WebRTC here exercises the
+  // actual P2P signaling, while the forceRelay smoke still verifies Relay.
+  webRtc: { iceServers: [] },
 })
 const children = []
 const exec = promisify(execFile)
@@ -242,7 +245,11 @@ async function connect(client, host) {
   await client.control('workspaces.list', { targetDeviceId })
   const opened = await client.control('workspace.open', { targetDeviceId, path: host.project })
   assert.equal(opened.mode, 'remote')
-  if (!process.argv.includes('--auto')) assert.equal(opened.transport, 'Relay')
+  if (process.argv.includes('--auto')) {
+    assert(['LAN', 'P2P'].includes(opened.transport), `auto transport was ${opened.transport}`)
+  } else {
+    assert.equal(opened.transport, 'Relay')
+  }
   assert.equal(opened.connectedTargetDeviceId, targetDeviceId)
   const workspaceId = opened.workspace.workspace.workspaceId
   assert(workspaceId)
@@ -444,6 +451,14 @@ async function remoteWeb(host, other) {
   const base = serverUrl + '/app/remote/' + encodeURIComponent(host.id)
   const live = new WebSocket(base.replace(/^http/, 'ws') + '/api/remote.mux', { origin: serverUrl, headers: { cookie } })
   await once(live, 'open', { signal: AbortSignal.timeout(15000) })
+  const linkStatus = await (await fetch(base + '/__dsh_remote_link__', { headers: { cookie } })).json()
+  assert.equal(linkStatus.state, 'connected', `browser link was ${JSON.stringify(linkStatus)}`)
+  if (process.argv.includes('--auto')) {
+    assert(['LAN', 'P2P'].includes(linkStatus.mode), `browser link transport was ${linkStatus.mode}`)
+  } else {
+    assert.equal(linkStatus.mode, 'Relay')
+  }
+  console.log(`browser link transport: ${linkStatus.mode}`)
   const local = await host.api('workspace/create', { request: { path: host.project } })
   const { sessionId } = await host.api('session/create', { request: { workspaceId: local.workspace.workspaceId } })
   const selected = await host.control('workspace.open', { targetDeviceId: other.id, path: other.project })
@@ -560,6 +575,17 @@ async function remoteWeb(host, other) {
     await card.getByRole('link', { name: /打开工作区/ }).click()
     await page.waitForURL(url => url.pathname === `/app/remote/${encodeURIComponent(host.id)}/`, { timeout: 30000 })
     await page.waitForFunction(() => window.__DS_HARNESS_REMOTE_CLIENT_ACTIVE__, undefined, { timeout: 30000 })
+    // The browser workspace renders the same top-bar connection status as a
+    // DSH Client, backed by the Server's per-link status endpoint.
+    const browserHeader = page.locator('.dshRemoteSessionHeader[data-connection-mode]')
+    await browserHeader.waitFor({ timeout: 20000 })
+    const browserMode = await browserHeader.getAttribute('data-connection-mode')
+    if (process.argv.includes('--auto')) {
+      assert(['LAN', 'P2P'].includes(browserMode), `browser header transport was ${browserMode}`)
+    } else {
+      assert.equal(browserMode, 'Relay')
+    }
+    console.log(`browser workspace header transport: ${browserMode}`)
     // The proxied DSH Web can show the one-time model setup modal in a fresh
     // browser context. Dismiss it before clicking the Remote sidebar entry.
     const setup = page.getByText(/^(开始使用|Get started|Getting started)$/i)
