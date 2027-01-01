@@ -1,3 +1,4 @@
+import { installTunnelContext } from './remote-web-context.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ApiProxy } from '@deepseek-ai/dsh-host-apiproxy/api'
 // Type-only: pulls the `ctx.settings` Context merge and the rc.1 forms type.
@@ -339,6 +340,7 @@ async function activate(
     emit(webServer, 'webserver/entry-url', baseUrl, entries)
     return entries
   }
+  if (webServer !== undefined) installTunnelContext(ctx as unknown as Parameters<typeof installTunnelContext>[0])
   const remoteWebFactory = () => new DshWebRemote({
     webServer: readDshWebServer,
     webApp: readDshWebApp,

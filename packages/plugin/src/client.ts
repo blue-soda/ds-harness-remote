@@ -3615,7 +3615,7 @@ function CodexConnectionDetails(props: {
         stream: !remoteWeb,
         readStatus: () => control<RemoteStatus>('status'),
         ...(remoteWeb
-          ? {}
+          ? { visibility: document, pollIntervalMs: 6_000 }
           : {
             onFallback: reason => {
               console.warn('ds-harness-remote: status event stream unavailable, polling status instead:', reason)

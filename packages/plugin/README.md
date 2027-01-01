@@ -23,7 +23,7 @@ Check the plugin manager for an existing Remote installation before adding this 
 Add the current package version to the `web` profile, then restart Harness:
 
 ```sh
-dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.4
+dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.5
 ```
 
 ### dsh-TUI Host
@@ -31,7 +31,7 @@ dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.4
 Remote can also run as a Host in a terminal-only [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) profile:
 
 ```sh
-dsh plugin --profile dsh-tui add -w @blue-soda/dsh-remote@0.6.4
+dsh plugin --profile dsh-tui add -w @blue-soda/dsh-remote@0.6.5
 ```
 
 After starting dsh-TUI, manage Remote with `/remote`, `/remote login`, `/remote status`, and `/remote logout`.
@@ -54,7 +54,7 @@ After starting dsh-TUI, manage Remote with `/remote`, `/remote login`, `/remote 
 
 ## Compatibility
 
-Remote `0.6.4` targets DeepSeek Harness `0.4.0-rc.2` and keeps `dsh-v0.3.0-rc.5` support. Both peers should use compatible Harness versions. The plugin keeps the V3 Remote capability for modern Typert hosts, including 0.3.0-rc.5, and retains adapters for older Typert and ApiProxy hosts. See the [compatibility guide](https://github.com/blue-soda/ds-harness-remote/blob/main/docs/compatibility.md) for details.
+Remote `0.6.5` targets DeepSeek Harness `0.4.0-rc.2` and keeps `dsh-v0.3.0-rc.5` support. Both peers should use compatible Harness versions. The plugin keeps the V3 Remote capability for modern Typert hosts, including 0.3.0-rc.5, and retains adapters for older Typert and ApiProxy hosts. See the [compatibility guide](https://github.com/blue-soda/ds-harness-remote/blob/main/docs/compatibility.md) for details.
 
 ## Codex history diagnostics
 

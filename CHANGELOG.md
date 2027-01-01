@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.5 - 2027-01-01
+
+- Pin browser and PWA RPCs and streams to the selected Host's local workspace. Preserve incoming links when that device leaves client mode.
+- Close active browser sockets on session revocation, expiry, or when a Host link is redeemed again, including connections to other Hosts. Isolate individual RPC timeouts from the shared bridge.
+- Negotiate bidirectional WebSocket fragmentation, re-negotiate it when a Host's plugin version changes, batch ordered messages, and apply queue backpressure and process limits. Upgrade both Server and Host for the 32 MiB message path.
+- Coalesce static asset reads and known-length streaming uploads up to 512 KiB. Pause status polling in hidden pages and prevent stale or overlapping reads.
+
 ## 0.6.4 - 2027-01-01
 
 - Harden browser-workspace transport: raise the Server and Host WebSocket frame limit from 2 MiB to 32 MiB, give the Host Remote Web socket a 64 MiB / 65536-message backlog with 1 MiB read batches and a 10-minute idle timeout, and log WebSocket close causes under `remote-web.ws.closed`. The 1 MiB read batch keeps each Host RPC response under the 4 MiB secure-channel limit and prevents `RESPONSE_TOO_LARGE` reconnect loops.

@@ -158,7 +158,7 @@ export class Gateway {
     this.peers.delete(id)
     let dropped = 0
     if (peer) for (const link of this.links.values()) {
-      if (link.account === peer.account && (link.host === peer.id || link.client === peer.id)) {
+      if (link.account === peer.account && link[peer.role] === peer.id) {
         dropped += 1
         this.drop(link, code)
       }
@@ -225,7 +225,7 @@ export class Gateway {
         })
         if (peer && typeof connectionId === 'string' && code !== 'RATE_LIMITED') {
           const link = this.links.get(connectionId)
-          if (link && (link.host === peer.id || link.client === peer.id)) this.drop(link, code)
+          if (link && link.account === peer.account && link[peer.role] === peer.id) this.drop(link, code)
           else this.send(peer, createControlFrame('error', { code, message: code, connectionId, retryable: false }))
           return
         }
@@ -250,7 +250,7 @@ export class Gateway {
       if (!host || host.role !== 'host') { this.send(peer, createControlFrame('error', { code: 'HOST_OFFLINE', message: 'Host is offline.', retryable: true })); return }
       if (!request.preferredTransports.includes('relay') || !peer.capabilities.includes('transport.relay') || !host.capabilities.includes('transport.relay')) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
       const self = this.store.get(peer.id, peer.account).descriptor
-      for (const old of this.links.values()) if (old.client === peer.id || (old.host === host.id && !modernHost(host.version))) this.drop(old, 'CONNECTION_REPLACED')
+      for (const old of this.links.values()) if (old.account === peer.account && (old.client === peer.id || (old.host === host.id && !modernHost(host.version)))) this.drop(old, 'CONNECTION_REPLACED')
       if (this.links.size >= 256) throw new ApiError('RATE_LIMITED')
       const link: Link = { id: randomUUID(), account: peer.account, host: host.id, client: peer.id, stage: 'pending', created: Date.now(), counters: new Map() }
       this.links.set(link.id, link)
@@ -260,7 +260,7 @@ export class Gateway {
     }
     const id = p.connectionId
     const link = typeof id === 'string' ? this.links.get(id) : undefined
-    if (!link || (peer.id !== link.host && peer.id !== link.client)) throw new ApiError('CONNECTION_NOT_FOUND')
+    if (!link || link.account !== peer.account || link[peer.role] !== peer.id) throw new ApiError('CONNECTION_NOT_FOUND')
     const otherId = peer.id === link.host ? link.client : link.host
     const other = this.peers.get(peerKey(peer.account, otherId, otherId === link.host ? 'host' : 'client'))
     if (!other) throw new ApiError('CONNECTION_FAILED')

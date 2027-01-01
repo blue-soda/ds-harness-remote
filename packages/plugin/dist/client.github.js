@@ -88,15 +88,19 @@
     let listeners = /* @__PURE__ */ new Set(), pollIntervalMs = options.pollIntervalMs ?? 1500, openTimeoutMs = options.openTimeoutMs ?? 4e3, stream = options.stream ?? !0, createSource = options.createSource ?? ((url) => new EventSource(url)), status, source, openTimer, pollTimer, publish = (next) => {
       status = next;
       for (let listener of [...listeners]) listener(next);
-    }, teardown = () => {
-      openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), pollTimer !== void 0 && (clearInterval(pollTimer), pollTimer = void 0), source?.close(), source = void 0;
+    }, generation = 0, pending, teardown = () => {
+      generation++, options.visibility?.removeEventListener("visibilitychange", poll), openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), pollTimer !== void 0 && (clearInterval(pollTimer), pollTimer = void 0), source?.close(), source = void 0;
     }, poll = () => {
-      options.readStatus().then((next) => {
-        pollTimer !== void 0 && publish(next);
+      if (options.visibility?.hidden || pending === generation) return;
+      let current = generation;
+      pending = current, options.readStatus().then((next) => {
+        generation === current && pollTimer !== void 0 && publish(next);
       }).catch(() => {
+      }).finally(() => {
+        pending === current && (pending = void 0);
       });
     }, fallbackToPolling = (reason) => {
-      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), poll(), pollTimer = setInterval(poll, pollIntervalMs));
+      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), options.visibility?.addEventListener("visibilitychange", poll), poll(), pollTimer = setInterval(poll, pollIntervalMs));
     }, openStream = () => {
       if (!stream) {
         fallbackToPolling("unsupported");
@@ -2853,7 +2857,7 @@
           url: STATUS_STREAM_PATH,
           stream: !remoteWeb,
           readStatus: () => control("status"),
-          ...remoteWeb ? {} : {
+          ...remoteWeb ? { visibility: document, pollIntervalMs: 6e3 } : {
             onFallback: (reason) => {
               console.warn("ds-harness-remote: status event stream unavailable, polling status instead:", reason);
             }

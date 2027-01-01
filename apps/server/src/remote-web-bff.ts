@@ -1,9 +1,10 @@
+import { forwardBrowserMessages } from './remote-web-sender.js'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { ClientSecureTransport, RemoteClientCore } from '@dsh-remote/client-core'
-import { LOOPBACK_MAX_BODY_BYTES, type LoopbackRequest } from '@dsh-remote/protocol'
+import { REMOTE_WEB_WS_BYTES, LOOPBACK_MAX_BODY_BYTES, type LoopbackRequest } from '@dsh-remote/protocol'
 import { AdaptiveTransport } from '@dsh-remote/webrtc'
 import type { Gateway } from './gateway.js'
 import type { RemoteWebIdentityStore } from './remote-web-identity.js'
@@ -28,7 +29,7 @@ const RESPONSE_HOP_HEADERS = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'content-length', 'set-cookie',
 ])
-const WS_MAX_BROWSER_PAYLOAD = 32 * 1024 * 1024
+const WS_MAX_BROWSER_PAYLOAD = REMOTE_WEB_WS_BYTES
 const HTTP_HTML_MAX_BYTES = 8 * 1024 * 1024
 
 function debug(event: string, fields: Record<string, unknown> = {}): void {
@@ -61,7 +62,7 @@ function errorCode(error: unknown): string | undefined {
 function isTransportFailure(error: unknown): boolean {
   const code = errorCode(error)
   if (code === undefined) return true
-  return code === 'TRANSPORT_CLOSED' || code === 'CLIENT_CLOSED' || code === 'RPC_TIMEOUT'
+  return code === 'TRANSPORT_CLOSED' || code === 'CLIENT_CLOSED'
 }
 
 function isUnsupportedError(error: unknown): boolean {
@@ -74,6 +75,8 @@ class RemoteWebBridge {
   private core?: RemoteClientCore
   private connecting?: Promise<RemoteClientCore>
   private cachedPort?: number
+  private cachedHostVersion?: string
+  framed = false
   private closed = false
 
   constructor(private readonly options: BridgeOptions) {}
@@ -89,7 +92,8 @@ class RemoteWebBridge {
   }
 
   async port(signal?: AbortSignal): Promise<number> {
-    if (this.cachedPort !== undefined) return this.cachedPort
+    const hostVersion = this.hostVersion()
+    if (this.cachedPort !== undefined && hostVersion === this.cachedHostVersion) return this.cachedPort
     let description: unknown
     try {
       description = await this.describe(signal)
@@ -100,10 +104,12 @@ class RemoteWebBridge {
     if (typeof description !== 'object' || description === null) {
       throw new RemoteWebUnavailableError('web-server-unavailable')
     }
-    const record = description as { available?: unknown; port?: unknown; reason?: unknown }
+    const record = description as { available?: unknown; framed?: unknown; port?: unknown; reason?: unknown }
     if (record.available === true && typeof record.port === 'number'
       && Number.isInteger(record.port) && record.port >= 1024 && record.port <= 65535) {
+      this.framed = record.framed === true
       this.cachedPort = record.port
+      this.cachedHostVersion = hostVersion
       return record.port
     }
     throw new RemoteWebUnavailableError(typeof record.reason === 'string' ? record.reason : 'web-server-unavailable')
@@ -111,6 +117,16 @@ class RemoteWebBridge {
 
   invalidatePort(): void {
     this.cachedPort = undefined
+    this.cachedHostVersion = undefined
+  }
+
+  /** The Host plugin version that produced the current framing decision. */
+  private hostVersion(): string | undefined {
+    try {
+      return this.options.store.get(this.options.hostDeviceId, this.options.account).descriptor.clientVersion
+    } catch {
+      return undefined
+    }
   }
 
   /** Close one upstream handle without reconnecting a bridge that already failed. */
@@ -126,6 +142,7 @@ class RemoteWebBridge {
     const core = this.core
     this.core = undefined
     this.cachedPort = undefined
+    this.cachedHostVersion = undefined
     if (core !== undefined) void core.close().catch(() => undefined)
   }
 
@@ -181,6 +198,7 @@ class RemoteWebBridge {
       if (this.core === core) {
         this.core = undefined
         this.cachedPort = undefined
+        this.cachedHostVersion = undefined
       }
     })
     try {
@@ -202,6 +220,7 @@ class RemoteWebBridge {
     if (this.core === core) {
       this.core = undefined
       this.cachedPort = undefined
+      this.cachedHostVersion = undefined
     }
     await core.close().catch(() => undefined)
   }
@@ -339,6 +358,7 @@ export class RemoteWebBff {
       let opened: unknown
       if (streaming) {
         handleId = randomUUID()
+        handleOpen = true
         await open({
           op: 'http.open',
           id: handleId,
@@ -348,10 +368,7 @@ export class RemoteWebBff {
           headers,
           stream: true,
         })
-        handleOpen = true
-        for await (const chunk of request) {
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
-          if (buffer.length === 0) continue
+        for await (const buffer of uploadChunks(request)) {
           await bridge.call({ op: 'http.write', id: handleId, data: buffer.toString('base64') }, abort.signal, 90_000)
         }
         await bridge.call({ op: 'http.end', id: handleId }, abort.signal)
@@ -359,6 +376,7 @@ export class RemoteWebBff {
         opened = await bridge.call({ op: 'http.head', id: handleId }, abort.signal, 90_000)
       } else {
         const body = hasBody ? await this.readBody(request) : undefined
+        handleOpen = true
         opened = await open({
           op: 'http.open',
           id: (handleId = randomUUID()),
@@ -368,7 +386,6 @@ export class RemoteWebBff {
           headers,
           ...(body === undefined || body.byteLength === 0 ? {} : { body: body.toString('base64') }),
         })
-        handleOpen = true
       }
       const head = responseHead(opened)
       if (head === undefined) {
@@ -457,12 +474,15 @@ export class RemoteWebBff {
     const bridge = this.bridge(account, hostDeviceId)
     const protocols = parseProtocols(request.headers['sec-websocket-protocol'])
     let handleId: string | undefined
+    let framed = false
     try {
       const port = await bridge.port()
+      framed = bridge.framed
       handleId = randomUUID()
       debug('ws.open.request', { hostDeviceId, port, path: `${suffix}${search}`, protocols })
       await bridge.call({
         op: 'ws.open',
+        ...(framed ? { framed: true } : {}),
         id: handleId,
         port,
         path: `${suffix}${search}`,
@@ -483,7 +503,7 @@ export class RemoteWebBff {
     }
     this.wss.handleUpgrade(request, socket, head, browser => {
       this.browserSockets.add(browser)
-      void this.pumpWebSocket(bridge, handleId!, browser, hostDeviceId, suffix)
+      void this.pumpWebSocket(bridge, handleId!, browser, hostDeviceId, suffix, framed)
     })
   }
 
@@ -493,6 +513,7 @@ export class RemoteWebBff {
     browser: WebSocket,
     hostDeviceId: string,
     path: string,
+    framed: boolean,
   ): Promise<void> {
     let closed = false
     let hostClosed = false
@@ -508,6 +529,7 @@ export class RemoteWebBff {
         ...(code === undefined ? {} : { code }),
         ...(failure === undefined ? {} : { failure }),
       })
+      stopSending()
       readAbort.abort()
       this.browserSockets.delete(browser)
       if (browser.readyState === WebSocket.OPEN || browser.readyState === WebSocket.CONNECTING) browser.close(1011, 'Host disconnected')
@@ -515,20 +537,9 @@ export class RemoteWebBff {
     }
     browser.on('close', code => finish('browser-close', code))
     browser.on('error', () => finish('browser-error'))
-    let sends = Promise.resolve()
-    browser.on('message', (data, isBinary) => {
-      if (closed) return
-      const encoded = Buffer.from(data as Buffer).toString('base64')
-      debug('ws.browser.message', { bytes: encoded.length, binary: isBinary })
-      sends = sends.then(async () => {
-        if (closed) return
-        await bridge.call({ op: 'ws.send', id: handleId, data: encoded, binary: isBinary })
-        debug('ws.forwarded', { bytes: encoded.length })
-      }).catch((error: unknown) => {
-        debug('ws.forward.failed', { code: errorCode(error) ?? 'unknown' })
-        finish('send-failed', undefined, errorCode(error) ?? 'unknown')
-      })
-    })
+    const stopSending = forwardBrowserMessages(browser, handleId, framed,
+      payload => bridge.call(payload, readAbort.signal),
+      error => finish('send-failed', undefined, errorCode(error) ?? 'unknown'))
     try {
       while (!closed) {
         const read = await bridge.call({ op: 'ws.read', id: handleId }, readAbort.signal)
@@ -539,11 +550,11 @@ export class RemoteWebBff {
         for (const message of messages) {
           if (closed) break
           if (typeof message !== 'object' || message === null) continue
-          const item = message as { data?: unknown; binary?: unknown }
+          const item = message as { data?: unknown; binary?: unknown; more?: unknown }
           if (typeof item.data !== 'string') continue
           const bytes = Buffer.from(item.data, 'base64')
           debug('ws.deliver', { bytes: bytes.length, binary: item.binary === true })
-          await sendBrowser(browser, bytes, item.binary === true)
+          await sendBrowser(browser, bytes, item.binary === true, item.more !== true)
           debug('ws.delivered', { bytes: bytes.length })
         }
         if (record.closed === true) {
@@ -651,6 +662,36 @@ export class RemoteWebBff {
   }
 }
 
+/** Coalesce small browser writes while keeping unknown-length uploads bounded. */
+async function* uploadChunks(request: IncomingMessage): AsyncGenerator<Buffer> {
+  // With an unknown length, forward live producer writes without waiting
+  // for another write or EOF (the producer may be waiting for a response).
+  if (!request.headers['content-length']) {
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      for (let i = 0; i < bytes.length; i += LOOPBACK_MAX_BODY_BYTES) yield bytes.subarray(i, i + LOOPBACK_MAX_BODY_BYTES)
+    }
+    return
+  }
+  const batch = 512 * 1024
+  let buffer = Buffer.allocUnsafe(batch)
+  let length = 0
+  for await (const chunk of request) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    for (let offset = 0; offset < data.length;) {
+      const n = data.copy(buffer, length, offset)
+      length += n
+      offset += n
+      if (length === batch) {
+        yield buffer
+        buffer = Buffer.allocUnsafe(batch)
+        length = 0
+      }
+    }
+  }
+  if (length) yield buffer.subarray(0, length)
+}
+
 function requestHeaders(rawHeaders: string[], acceptEncoding = false): Array<[string, string]> {
   const pairs: Array<[string, string]> = []
   for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
@@ -721,11 +762,11 @@ function parseProtocols(value: string | string[] | undefined): string[] {
   return raw.split(',').map(item => item.trim()).filter(item => item.length > 0).slice(0, 16)
 }
 
-function sendBrowser(socket: WebSocket, data: Buffer, binary: boolean): Promise<void> {
+function sendBrowser(socket: WebSocket, data: Buffer, binary: boolean, fin: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
     if (socket.readyState !== WebSocket.OPEN) { resolve(); return }
     // `ws` calls the drain callback with null on success; only a real error may reject.
-    socket.send(data, { binary }, error => error == null ? resolve() : reject(error))
+    socket.send(data, { binary, fin }, error => error == null ? resolve() : reject(error))
   })
 }
 

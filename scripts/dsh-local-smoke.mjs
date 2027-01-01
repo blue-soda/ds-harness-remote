@@ -426,7 +426,7 @@ async function openServerSearchStream(serverCookie, hostId) {
  * its own local key, a fresh browser redeems it, picks that Host, and the
  * Server proxies the Host's real DSH Web UI (HTML, API and WebSocket).
  */
-async function remoteWeb(host) {
+async function remoteWeb(host, other) {
   let link = await host.control('remoteWeb.link')
   assert.match(link.url, new RegExp('^' + serverUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/app/remote/#key='))
   assert(link.qrDataUrl.startsWith('data:image/svg+xml'), 'Remote Web link did not include an SVG QR')
@@ -435,8 +435,38 @@ async function remoteWeb(host) {
   assert(firstKey.length >= 43, 'browser workspace key missing from the URL fragment')
   const again = await host.control('remoteWeb.link')
   assert.equal(again.url, link.url, 'reopening the Remote panel must not generate a new browser link')
+  // Keep the local panel connected to B while both browser transports read A.
+  const grant = await fetch(serverUrl + '/api/v1/auth/browser-access/redeem', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: firstKey }),
+  })
+  const cookie = grant.headers.get('set-cookie')?.split(';')[0]
+  assert(cookie)
+  const base = serverUrl + '/app/remote/' + encodeURIComponent(host.id)
+  const live = new WebSocket(base.replace(/^http/, 'ws') + '/api/remote.mux', { origin: serverUrl, headers: { cookie } })
+  await once(live, 'open', { signal: AbortSignal.timeout(15000) })
+  const local = await host.api('workspace/create', { request: { path: host.project } })
+  const { sessionId } = await host.api('session/create', { request: { workspaceId: local.workspace.workspaceId } })
+  const selected = await host.control('workspace.open', { targetDeviceId: other.id, path: other.project })
+  assert.equal(selected.connectedTargetDeviceId, other.id)
+  const method = 'workspaceFiles/read'
+  const args = { workspaceFileScopeId: sessionId, range: {}, ...(modernWorkspaceFiles
+    ? { location: { path: join(host.project, 'probe.txt') } } : { path: 'probe.txt' }) }
+  const read = await fetch(base + '/api/' + method, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload: { args } }),
+  })
+  const { result } = await read.json()
+  assert.equal(result?.value?.text?.trim(), host.name, JSON.stringify(result?.error))
+  assert.equal((await host.control('status')).mode, 'remote')
+  await host.control('mode.set', { mode: 'local', targetDeviceId: other.id })
+  console.log('browser stayed on the selected Host while its panel used another Host')
+  assert.equal(live.readyState, WebSocket.OPEN, 'leaving panel remote mode disconnected the browser')
+  const revoked = once(live, 'close', { signal: AbortSignal.timeout(15000) })
   const previousKey = firstKey
   link = await host.control('remoteWeb.link', { rotate: true })
+  await revoked
+  assert.equal((await fetch(serverUrl + '/api/v1/auth/me', { headers: { cookie } })).status, 401)
+  console.log('rotation closed the active browser WebSocket and revoked HTTP access')
   assert.notEqual(link.url, again.url, 'rotating the browser link must generate a new key')
   const stale = await fetch(serverUrl + '/api/v1/auth/browser-access/redeem', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: previousKey }),
@@ -451,7 +481,8 @@ async function remoteWeb(host) {
   assert.equal(manifest.start_url, '/app/remote/')
   assert.equal(manifest.scope, '/app/remote/')
   assert.equal(manifest.display, 'standalone')
-  assert.equal(manifest.icons.length, 3)
+  assert.equal(manifest.icons.length, 2)
+  assert(manifest.icons.every(icon => icon.purpose === 'any'))
   assert.equal((await fetch(serverUrl + '/app/remote/sw.js')).status, 200)
   assert.equal((await fetch(serverUrl + '/app/remote/remote-web.js')).status, 200)
 
@@ -487,6 +518,24 @@ async function remoteWeb(host) {
   const page = await context.newPage()
   try {
     await remoteWebPanelUi(host)
+    const standalone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true })
+    try {
+      const pwa = await standalone.newPage()
+      await pwa.goto(serverUrl + manifest.start_url)
+      await pwa.locator('#host-link').fill(link.url)
+      await pwa.locator('.access-submit').click()
+      await pwa.getByRole('heading', { name: '主机' }).waitFor({ timeout: 15000 })
+      await pwa.evaluate(async () => { await navigator.serviceWorker.ready })
+      await pwa.goto(serverUrl + manifest.start_url)
+      await pwa.locator('.host-card').filter({ hasText: host.name }).getByRole('link', { name: /打开工作区/ }).click()
+      await pwa.waitForFunction(() => window.__DS_HARNESS_REMOTE_CLIENT_ACTIVE__, undefined, { timeout: 30000 })
+      assert.equal(await pwa.locator('meta[name="dsh-remote-host-id"]').getAttribute('content'), host.id)
+      assert.equal((await standalone.cookies(serverUrl)).filter(cookie => cookie.name === 'dsh_session').length, 1)
+      assert.equal((await context.cookies(serverUrl)).length, 0)
+      console.log('isolated mobile PWA start URL, pasted link, relaunch and Host identity passed')
+    } finally {
+      await standalone.close()
+    }
     await page.goto(link.url)
     await page.getByRole('heading', { name: '主机' }).waitFor({ timeout: 30000 })
     await page.evaluate(async () => { await navigator.serviceWorker.ready })
@@ -504,14 +553,20 @@ async function remoteWeb(host) {
     const serverCookie = (await context.cookies(serverUrl)).find(cookie => cookie.name === 'dsh_session')
     assert(serverCookie, 'the browser link did not leave a Server session cookie')
     await remoteWebUpload(host, `dsh_session=${serverCookie.value}`)
-    await openServerSearchStream(`dsh_session=${serverCookie.value}`, host.id)
-    console.log('proxied DSH WebSocket stream passed')
+    if (modernWorkspaceFiles) await openServerSearchStream(`dsh_session=${serverCookie.value}`, host.id)
 
     const card = page.locator('.host-card').filter({ hasText: host.name })
     await card.waitFor({ timeout: 15000 })
     await card.getByRole('link', { name: /打开工作区/ }).click()
     await page.waitForURL(url => url.pathname === `/app/remote/${encodeURIComponent(host.id)}/`, { timeout: 30000 })
     await page.waitForFunction(() => window.__DS_HARNESS_REMOTE_CLIENT_ACTIVE__, undefined, { timeout: 30000 })
+    // The proxied DSH Web can show the one-time model setup modal in a fresh
+    // browser context. Dismiss it before clicking the Remote sidebar entry.
+    const setup = page.getByText(/^(开始使用|Get started|Getting started)$/i)
+    if (await setup.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
+      await page.keyboard.press('Escape')
+      await setup.waitFor({ state: 'hidden', timeout: 8000 })
+    }
     const remoteEntry = page.getByText(new RegExp(`Connected to .* Host|已连接 .* Host`)).first()
     await remoteEntry.waitFor({ timeout: 30000 })
     await remoteEntry.click()
@@ -549,7 +604,7 @@ try {
   assert.notEqual(a.id, b.id)
   await connect(b, a)
   await connect(a, b)
-  await remoteWeb(a)
+  await remoteWeb(a, b)
 } finally {
   for (const child of children) if (child.exitCode === null) child.kill()
   await app.close()

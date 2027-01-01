@@ -70,9 +70,13 @@ Server 为每个 `(账号, Host)` 维护一个隐藏的 `Remote Web` 客户端�
 - Server 以这个身份、强制 Relay，与 Host 建立现有 Noise 加密通道；浏览器只持有 Server 登录 Cookie。
 - 浏览器请求由 Server BFF 转发到 Host；Host 插件通过 DSH 的 `webserver/entry-url` 事件取得本机 DSH Web 启动 token，在 Host 内换取 DSH 浏览器 Cookie，再以 loopback `Origin` 请求本机 DSH Web。Server 不接收 DSH 启动 token 或 Cookie。
 - 转发到浏览器前，Host 会移除 DSH 响应的 `Set-Cookie`；浏览器 Cookie、Authorization、Origin、Referer 和 fetch 元数据不会作为上游身份凭据发往 Host。
-- 浏览器 WebSocket 与 DSH Web WebSocket 双向转发，单帧上限 32 MiB（早期 0.6.3 构建为 2 MiB，长会话的大帧会触发断线）；HTTP 响应 HTML 上限 8 MiB，响应体流式转发。浏览器请求的 `Accept-Encoding` 只对静态资源路径（`/plugins/`、`/assets/` 等）转发，Host 插件保留该编码，DSH Web 以 gzip 返回大型客户端插件包；文档 HTML 仍用 identity，便于 BFF 注入 PWA 与 Host 身份。
+- 0.6.5 起，Host 通过请求上下文和 DSH 已认证的 WebSocket Peer 区分隧道请求。浏览器选择 A 时，工作区 RPC 和流始终由 A 的本地 Gateway 处理，即使 A 的面板正连接 B。Relay 按账号、设备及连接角色清理链路。单次 RPC 超时只回收对应句柄。
+- Server 按会话摘要跟踪活动 WebSocket。链接轮换、会话撤销、到期或再次兑换链接替换旧会话时，会关闭被替换会话在所有 Host 上的连接，其他会话保持在线。
+- 0.6.5 的 Server 和 Host 通过 `remoteWeb.describe` 与 `ws.open` 协商 `framed`；Host 插件版本变化后 Server 重新探测该能力。双向按最多 1 MiB Base64 数据、256 个片段分批，使用 WebSocket 续帧保持原始文本或二进制消息边界。旧版对端继续使用原协议，超大消息仍受旧限制。每个进程为对应方向的待发送队列设置 128 MiB 总预算。线协议细节见 [protocol.md](protocol.md) 的 Remote Web DSH tunnel 一节。
+- 浏览器 WebSocket 与 DSH Web WebSocket 双向转发，单条消息上限 32 MiB（早期 0.6.3 构建为 2 MiB，长会话的大帧会触发断线）；HTTP 响应 HTML 上限 8 MiB，响应体流式转发。浏览器请求的 `Accept-Encoding` 只对静态资源路径（`/plugins/`、`/assets/` 等）转发，Host 插件保留该编码，DSH Web 以 gzip 返回大型客户端插件包；文档 HTML 仍用 identity，便于 BFF 注入 PWA 与 Host 身份。
+- Host 对 `/assets/`、`/plugins/` 的 GET 响应按最多 512 KiB 聚合，额外等待最多约 8 毫秒。其他动态响应继续流式读取。
 - DSH 的客户端插件前端资源带 `Cache-Control: public, max-age=31536000, immutable` 与 `rev`。浏览器按 URL 缓存，第二次打开同一工作区不再下载约 11 MiB 的原始前端（gzip 后约 3 MiB）。
-- Remote Web 页面里的 Remote 状态流不使用 Host 本机的 EventSource 路径：该页面被代理在 `/app/remote/<hostId>/` 下，Host 插件检测 `dsh-remote-host-id` 后改为通过 DSH 连接的 unary `status` 轮询；本地 DSH 页面仍使用 SSE。
+- Remote Web 页面里的 Remote 状态流不使用 Host 本机的 EventSource 路径：该页面被代理在 `/app/remote/<hostId>/` 下，Host 插件检测 `dsh-remote-host-id` 后改为通过 DSH 连接的 unary `status` 轮询，每 6 秒一次，页面隐藏时暂停，恢复可见后立即刷新，同一订阅最多一个请求在途；本地 DSH 页面仍使用 SSE。
 
 因此信任边界是：
 
@@ -87,7 +91,7 @@ DSH 的文件/图片上传走 `POST /api/session/uploadFileBinary` 的原始流�
 - `Content-Length` 大于 1 MiB 的请求；
 - 没有 `Content-Length` 的分块请求（浏览器 `ReadableStream` 上传常见）。
 
-每个 `http.write` 帧最多 1 MiB；BFF 实际按请求到达的分块发送，并以 90 秒 RPC 超时等待 Host 接受。写入结束后用 `http.head` 等 Host 的 DSH Web 响应头（Host 侧最多 60 秒），响应体仍由现有的 `http.read` 循环转发。小请求继续走单次 `http.open` 的缓冲路径。
+每个 `http.write` 帧最多 1 MiB；BFF 对已知长度的大文件按 512 KiB 聚合，未知长度请求随到随发，并以 90 秒 RPC 超时等待 Host 接受。写入结束后用 `http.head` 等 Host 的 DSH Web 响应头（Host 侧最多 60 秒），响应体仍由现有的 `http.read` 循环转发。小请求继续走单次 `http.open` 的缓冲路径。
 
 Server 的 Node `requestTimeout` 为 10 分钟，足以覆盖持续上传；头超时为 30 秒。反向代理还必须允许请求体、关闭请求缓冲并给出足够长的读写超时，示例见下节。
 

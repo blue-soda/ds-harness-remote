@@ -427,3 +427,39 @@ describe('TypertGatewaySwitch owner peer', () => {
     expect(openWireStream.mock.calls[0]?.[3]).toBe(peer)
   })
 })
+
+it('pins only tunnel HTTP and admitted mux peers to the local workspace across panel changes', async () => {
+  const { installTunnelContext, tunnelHeader, tunnelMarker } = await import('../src/remote-web-context.js')
+  const handlers = new Map<string, (...args: unknown[]) => Promise<void>>()
+  installTunnelContext({ on: (name: string, fn: (...args: unknown[]) => Promise<void>) => handlers.set(name, fn) } as never)
+  const web = {}
+  const desktop = {}
+  const marked = () => ({ headers: { [tunnelHeader]: tunnelMarker } })
+  await handlers.get('webserver/upgrade')!(marked(), null, null, web, async () => {})
+  const gateway = {
+    invoke: async () => 'A',
+    async dispatchRpc(_name: string, _payload: unknown, _signal: AbortSignal, _peer: object) { return { ok: true, value: 'A' } },
+    async openWireStream(_name: string, _payload: unknown, _up: unknown, _peer: object, _signal: AbortSignal, _ctrl: unknown) {
+      return (async function* () { yield 'A' })()
+    },
+  }
+  const target = new TypertGatewaySwitch(gateway)
+  target.install()
+  const signal = new AbortController().signal
+  for (const name of ['B', 'C']) {
+    target.selectRemote({
+      invoke: async () => name,
+      dispatch: async () => ({ ok: true, value: name }),
+      open: async () => (async function* () { yield name })(),
+    })
+    await handlers.get('webserver/request')!(marked(), null, async () => {
+      await Promise.resolve()
+      expect(await (gateway as TypertGatewayLike).invoke(command())).toBe('A')
+    })
+    for (const peer of [web, desktop]) {
+      const expected = peer === web ? 'A' : name
+      expect((await gateway.dispatchRpc('session/list', {}, signal, peer)).value).toBe(expected)
+      expect(await values(await gateway.openWireStream('session/follow', {}, null, peer, signal, null))).toEqual([expected])
+    }
+  }
+})

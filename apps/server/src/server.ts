@@ -1,3 +1,4 @@
+import { WebSessionSockets } from './web-session-sockets.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -118,8 +119,13 @@ export function createRemoteServer(config: Config) {
   const qrSessions = new Map<string, { expires: number; origin: string; claimed?: string }>()
   /** Web sessions: digest -> owning account and expiry. */
   const sessions = new Map<string, { account: string; expires: number }>()
+  const sessionSockets = new WebSessionSockets()
+  store.onSessionRevoked = key => sessionSockets.revoke(key)
+  function dropSession(key: string): void {
+    if (sessions.delete(key)) sessionSockets.revoke(key)
+  }
   store.onPasswordChanged = accountName => {
-    for (const [key, session] of sessions) if (session.account === accountName) sessions.delete(key)
+    for (const [key, session] of sessions) if (session.account === accountName) dropSession(key)
   }
   const limits = new Map<string, { count: number; until: number }>()
   /** Per-minute limits are environment-tunable: a self-hosted Server behind one NAT IP needs more than a default. */
@@ -146,7 +152,7 @@ export function createRemoteServer(config: Config) {
     const key = hash(value)
     const session = sessions.get(key)
     if (session !== undefined && session.expires > Date.now()) return session.account
-    sessions.delete(key)
+    dropSession(key)
     // Link-issued sessions outlive the process; the store only holds their digests.
     const persistent = store.resolveWebSession(value)
     if (persistent !== undefined) return persistent
@@ -173,7 +179,7 @@ export function createRemoteServer(config: Config) {
   }
   /** Open a web session for an account and set its cookie. */
   function issueSession(res: ServerResponse, accountName: string): { token: string; expiresAt: number } {
-    for (const [key, session] of sessions) if (session.expires <= Date.now()) sessions.delete(key)
+    for (const [key, session] of sessions) if (session.expires <= Date.now()) dropSession(key)
     if (sessions.size >= 4096) throw new ApiError('RATE_LIMITED', 429)
     const value = secret(), expiresAt = Date.now() + 8 * 3600_000
     sessions.set(hash(value), { account: accountName, expires: expiresAt })
@@ -450,7 +456,12 @@ export function createRemoteServer(config: Config) {
       // cookie this browser already presented so one browser cannot pile up
       // sessions every time its bookmark is opened.
       const current = token(req)
-      if (current !== '') store.revokeWebSession(current)
+      if (current !== '') {
+        // A short-lived account session is not in the persistent store, so
+        // Store.revokeWebSession cannot drop it or its tracked WebSockets.
+        dropSession(hash(current))
+        store.revokeWebSession(current)
+      }
       const session = issuePersistentSession(res, device.account, device.descriptor.deviceId)
       json(res, 200, { ...profile(device.account), expiresAt: session.expiresAt }); return
     }
@@ -516,7 +527,7 @@ export function createRemoteServer(config: Config) {
     if (method === 'GET' && path === '/api/v1/auth/me') { const accountName = sessionAccount(req); json(res, 200, profile(accountName)); return }
     if (method === 'POST' && path === '/api/v1/auth/logout') {
       const value = token(req)
-      sessions.delete(hash(value))
+      dropSession(hash(value))
       store.revokeWebSession(value)
       res.setHeader('Set-Cookie', cookie('', 0)); json(res, 200, { status: 'ok' }); return
     }
@@ -610,6 +621,10 @@ export function createRemoteServer(config: Config) {
       rejectUpgrade(socket, 401, 'unauthorized')
       return
     }
+    const digest = hash(token(req))
+    const expires = sessions.get(digest)?.expires ?? store.webSessionExpiry(digest)
+    if (expires === undefined) { rejectUpgrade(socket, 401, 'unauthorized'); return }
+    sessionSockets.track(digest, expires, socket)
     void remoteWeb.handleUpgrade(req, socket, head, accountName, hostDeviceId, match[2]!, requestUrl.search).catch(() => {
       if (!socket.destroyed) socket.destroy()
     })

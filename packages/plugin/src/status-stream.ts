@@ -30,6 +30,7 @@ export interface StatusStreamOptions<T> {
   stream?: boolean
   /** EventSource factory; tests supply a scripted source. */
   createSource?: (url: string) => StatusStreamSource
+  visibility?: Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'>
   pollIntervalMs?: number
   openTimeoutMs?: number
   /** Reports the one reason the stream yielded to the fallback. */
@@ -88,7 +89,11 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
     for (const listener of [...listeners]) listener(next)
   }
 
+  let generation = 0
+  let pending: number | undefined
   const teardown = (): void => {
+    generation++
+    options.visibility?.removeEventListener('visibilitychange', poll)
     if (openTimer !== undefined) {
       clearTimeout(openTimer)
       openTimer = undefined
@@ -102,10 +107,14 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
   }
 
   const poll = (): void => {
+    if (options.visibility?.hidden || pending === generation) return
+    const current = generation
+    pending = current
     void options.readStatus().then(next => {
-      // A read that lands after teardown must not resurrect the subscription.
-      if (pollTimer !== undefined) publish(next)
-    }).catch(() => undefined)
+      if (generation === current && pollTimer !== undefined) publish(next)
+    }).catch(() => undefined).finally(() => {
+      if (pending === current) pending = undefined
+    })
   }
 
   const fallbackToPolling = (reason: StatusStreamFallback): void => {
@@ -117,6 +126,7 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
     source?.close()
     source = undefined
     options.onFallback?.(reason)
+    options.visibility?.addEventListener('visibilitychange', poll)
     poll()
     pollTimer = setInterval(poll, pollIntervalMs)
   }

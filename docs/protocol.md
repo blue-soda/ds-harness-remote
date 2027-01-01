@@ -1035,13 +1035,14 @@ Host `loopback.ports` 是本地配置的端口白名单，默认空，最多 16 
 - `{op:"http.end", id}` → `{ended:true}`；结束请求体，之后才可读取响应头。
 - `{op:"http.head", id}` → `{status,headers}`；等待并返回响应头（Host 最多等待 60 秒）。
 - `{op:"http.read", id}` → `{data:base64,done:boolean}`，按需读取最多 64 KiB，一次仅一个在途 read。
-- `{op:"ws.open", id, port, path, headers, protocols:string[]}` → `{protocol:string}`。
+- `{op:"ws.open", id, port, path, headers, protocols:string[], framed?:true}` → `{protocol:string}`；`framed` 只在双方协商后出现。
 - `{op:"ws.send", id, data:base64, binary:boolean}` → `{sent:true}`；按顺序发送，不重放。
-- `{op:"ws.read", id}` → `{messages:[{data,binary}],closed:boolean}`，最多等待 20 秒；仅一个在途 read。
+- `{op:"ws.sendBatch", id, messages:[{data:base64,binary:boolean,more?:true}]}` → `{sent:true}`；仅 `framed` 连接接受，1–256 项、总 `data`（Base64）不超过 1 MiB；按序发送，`more:true` 的项使用 WebSocket continuation 帧，保持原始文本/二进制消息边界。
+- `{op:"ws.read", id}` → `{messages:[{data,binary,more?:true}],closed:boolean}`，最多等待 20 秒；仅一个在途 read；`more` 只在分片消息上出现，`closed` 表示上游结束且队列已读完。
 - `{op:"close", id}` → `{closed:true}`，幂等清理 HTTP/WS handle。
 
 handle 按加密连接隔离；最多 16 个。HTTP 头等待 20 秒（`stream:true` 后由 `http.head` 单独等待响应，最多 60 秒）；非流式请求体最大 1 MiB，流式每帧最大 1 MiB、无总大小限制，响应最多 64 MiB；
-WS 单消息最大 256 KiB、待消费队列最大 1 MiB / 256 消息。60 秒没有 RPC 活动回收 handle；
+WS 单消息最大 256 KiB、待消费队列最大 1 MiB / 256 消息。60 秒没有 RPC 活动回收 handle；Remote Web 隧道使用更大的上限：单消息 32 MiB、待消费队列 64 MiB / 65536 条、单次 `ws.read` 最多 1 MiB / 256 个片段，10 分钟没有 RPC 活动回收；静态资源 GET 读取最多合并 512 KiB 后返回。
 断线清理全部 handle。禁止 Host 自动跟随 HTTP 或 WS 重定向；不记录 headers/body/URL 查询内容。
 
 Client Plugin 在本机 `127.0.0.1` 的随机端口创建代理，每个 Host 端口使用独立随机
@@ -1059,13 +1060,15 @@ HTTP 请求/响应和 WS 消息在端到端加密通道中传输，Relay 只处�
 
 `remoteWeb.describe` 与 `remoteWeb.call` 是 Host 为 Server 浏览器桥准备的受限隧道，用于把 Host 本机已运行的 DSH Web 前端带给浏览器工作区。它们与 `loopback.call` 共享 `loopbackRequest` 请求形状，但目标不是 `loopback.ports` 白名单，而是 Host 自己解析出的 DSH Web 监听地址：
 
-- `remoteWeb.describe {}` → `{available:boolean, port?:number, reason?:string}`。Host 只报告当前 DSH Web 是否可定位、是否持有启动 token 或有效浏览器 Cookie，不返回任何凭据。
+- `remoteWeb.describe {}` → `{available:boolean, framed?:true, port?:number, reason?:string}`。Host 只报告当前 DSH Web 是否可定位、是否持有启动 token 或有效浏览器 Cookie，不返回任何凭据；`framed` 表示 Host 支持双向 WebSocket 分片与批量消息。
 - `remoteWeb.call <loopbackRequest>` → 与 `loopback.call` 相同的响应；Host 为本机 DSH Web 注入由启动 token 换来的 Cookie、loopback `Origin` 和 `Sec-Fetch-Site: same-origin`，并在返回 `http.open`/`http.head` 结果前移除所有 `Set-Cookie`。
 
 约束：
 
 - Host 插件必须通过 DSH 的 WebServer/启动入口事件取得本机 token，并在 Host 进程内换取 DSH Cookie；Server 和浏览器不得接触启动 token 或 Cookie。
-- `remoteWeb.call` 的 `http.open` 支持 `stream:true` 与 `http.write`/`http.end`/`http.head`；这是 Server BFF 转发 DSH 文件上传的路径。每个写帧最多 1 MiB，Server 侧 BFF 在 `Content-Length > 1 MiB` 或长度未知时使用流式请求。
+- Host 向本机 DSH Web 注入仅本进程有效的随机隧道标记；DSH Web 收到后把该请求的 HTTP RPC 与已认证 WebSocket Peer 固定到 Host 本地 Gateway，即使面板正连接其他 Host；浏览器输入的同名 header 必须被过滤，标记不授予准入权限。
+- `remoteWeb.call` 的 `http.open` 支持 `stream:true` 与 `http.write`/`http.end`/`http.head`；这是 Server BFF 转发 DSH 文件上传的路径。每个写帧最多 1 MiB，Server 侧 BFF 在 `Content-Length > 1 MiB` 或长度未知时使用流式请求；已知长度的大文件按 512 KiB 聚合，未知长度请求随到随发。
+- Server 以 `remoteWeb.describe.framed` 决定是否在 `ws.open` 中发送 `framed:true`；旧 Server 或旧 Host 不发送该字段，继续使用原有整条消息路径与限制。Host 插件版本变化后 Server 必须重新探测，不能沿用上一次的 `framed` 结论。
 - 上游 Host 转发只允许 DSH Web 端口；不得用 `remoteWeb.call` 访问任意 loopback 端口或外部主机。Host 必须拒绝端口不匹配、目标不可用或启动 token 不可用的情况。
 - 连接断开、Host 关闭工作区或 DSH Web 停止时，Host 必须关闭所有关联 HTTP/WS handle；浏览器侧不得把失败重试成旧缓存页面。
 - 该 RPC 是浏览器工作区的内部数据面。调用者仍是同一账号下已通过 membership 与 Noise 认证的 Client 身份；Server 浏览器桥使用其隐藏的托管设备身份。不要把它当作通用文件系统或任意网络通道。

@@ -4,7 +4,7 @@ import { SiteFooter } from './SiteFooter'
 import { SiteHeader } from './SiteHeader'
 
 const REPOSITORY = 'https://github.com/blue-soda/ds-harness-remote'
-const DSH_COMMAND = 'dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.4'
+const DSH_COMMAND = 'dsh plugin --profile web add -w @blue-soda/dsh-remote@0.6.5'
 
 const FEATURES = [
   {

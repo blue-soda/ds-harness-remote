@@ -243,3 +243,27 @@ class FakeSourceFactory {
 async function flush(): Promise<void> {
   for (let index = 0; index < 4; index += 1) await Promise.resolve()
 }
+
+it('pauses hidden PWA polling, refreshes on return and ignores old in-flight reads', async () => {
+  vi.useFakeTimers()
+  const visibility = Object.assign(new EventTarget(), { hidden: false })
+  const pending: Array<(result: FakeStatus) => void> = []
+  const { feed, readStatus } = stubFeed(() => new Promise(resolve => pending.push(resolve)), { stream: false, visibility })
+  const listener = vi.fn()
+  const unsubscribe = feed.subscribe(listener)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(readStatus).toHaveBeenCalledTimes(1)
+  unsubscribe()
+  visibility.hidden = true
+  feed.subscribe(listener)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(readStatus).toHaveBeenCalledTimes(1)
+  visibility.hidden = false
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  pending[1]!({ mode: 'local' })
+  pending[0]!({ mode: 'remote' })
+  await flush()
+  expect(listener).toHaveBeenCalledTimes(1)
+  expect(feed.getSnapshot()).toEqual({ mode: 'local' })
+  feed.close()
+})

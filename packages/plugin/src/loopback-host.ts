@@ -7,12 +7,16 @@ import { RpcError } from './safe-error.js'
 
 interface HttpHandle {
   kind: 'http'; port: number; request: ClientRequest; response?: IncomingMessage; reading: boolean; total: number; touched: number
-  streaming: boolean; ended: boolean
+  batch: boolean; streaming: boolean; ended: boolean
   waiters: Array<(error?: Error) => void>
   responseError?: Error
 }
+// Process-wide guard across accounts and handles, in addition to per-socket limits.
+let queuedWebBytes = 0
+const WEB_QUEUE_LIMIT = 128 * 1024 * 1024
 interface WsHandle {
-  kind: 'ws'; port: number; socket: WebSocket; messages: LoopbackWsRead['messages']; bytes: number; reading: boolean
+  framed: boolean; sending: boolean; sentBytes: number; cursor: number; paused: boolean
+  kind: 'ws'; port: number; socket: WebSocket; messages: Array<{ data: Buffer; binary: boolean; cost: number } | undefined>; bytes: number; reading: boolean
   closed: boolean; wake?: () => void; touched: number
 }
 type Handle = HttpHandle | WsHandle
@@ -28,6 +32,7 @@ export interface LoopbackHostOptions {
   /** Allow local TLS certificates on a loopback target. */
   rejectUnauthorized?: boolean
   /** Maximum concurrent upstream handles on this connection. */
+  remoteWeb?: boolean
   maxConnections?: number
   /** Maximum raw upstream WebSocket frame accepted from the target. */
   maxWsPayload?: number
@@ -68,6 +73,7 @@ export class LoopbackHost {
   private readonly host: string
   private readonly protocol: 'http:' | 'https:'
   private readonly rejectUnauthorized: boolean
+  private readonly remoteWeb: boolean
   private readonly maxConnections: number
   private readonly maxWsPayload: number
   private readonly maxWsQueueBytes: number
@@ -79,6 +85,7 @@ export class LoopbackHost {
     private readonly onClose?: () => void,
     options: LoopbackHostOptions = {},
   ) {
+    this.remoteWeb = options.remoteWeb === true
     this.ports = [...getPorts()]
     this.host = options.host ?? '127.0.0.1'
     this.protocol = options.protocol ?? 'http:'
@@ -86,7 +93,7 @@ export class LoopbackHost {
     this.maxConnections = options.maxConnections ?? LOOPBACK_MAX_CONNECTIONS
     this.maxWsPayload = options.maxWsPayload ?? LOOPBACK_MAX_WS_BYTES
     this.maxWsQueueBytes = options.maxWsQueueBytes ?? 1024 * 1024
-    this.maxWsReadBytes = options.maxWsReadBytes ?? 1024 * 1024
+    this.maxWsReadBytes = Math.max(4, options.maxWsReadBytes ?? 1024 * 1024)
     this.maxWsQueueMessages = options.maxWsQueueMessages ?? 256
     this.idleTimeoutMs = options.idleTimeoutMs ?? 60_000
     this.timer = setInterval(() => {
@@ -192,7 +199,31 @@ export class LoopbackHost {
           // A short final chunk can be smaller than the requested read size.
           if (chunk === null && response.readableLength > 0) chunk = response.read(Math.min(response.readableLength, LOOPBACK_CHUNK_BYTES)) as Buffer
         }
-        const done = chunk === null && (response.readableEnded || response.destroyed)
+        // Coalesce local asset reads without holding live streams for a full batch.
+        if (handle.batch && chunk !== null) {
+          const chunks = [chunk]
+          const deadline = Date.now() + 8
+          let bytes = chunk.length
+          while (bytes < 512 * 1024 && !response.readableEnded && !response.destroyed) {
+            const next = response.read(Math.min(response.readableLength || 1, 512 * 1024 - bytes)) as Buffer | null
+            if (next) { chunks.push(next); bytes += next.length; continue }
+            if (response.complete || Date.now() >= deadline) break
+            await new Promise<void>(resolve => {
+              const ready = (): void => {
+                clearTimeout(timer)
+                response.off('readable', ready)
+                response.off('end', ready)
+                response.off('close', ready)
+                resolve()
+              }
+              const timer = setTimeout(ready, deadline - Date.now())
+              response.once('readable', ready).once('end', ready).once('close', ready)
+            })
+          }
+          if (chunks.length > 1) chunk = Buffer.concat(chunks, bytes)
+        }
+        const done = (chunk === null && (response.readableEnded || response.destroyed))
+          || (this.remoteWeb && response.complete && response.readableLength === 0)
         if (done && !response.complete) throw new Error('truncated')
         handle.total += chunk?.length ?? 0
         if (handle.total > 64 * 1024 * 1024) throw new Error('size')
@@ -202,29 +233,71 @@ export class LoopbackHost {
       finally { handle.reading = false }
     }
     if (handle.kind === 'ws') {
-      if (value.op === 'ws.send') {
-        const data = Buffer.from(value.data, 'base64')
-        if (data.length > this.maxWsPayload || handle.socket.bufferedAmount > 4 * 1024 * 1024) {
-          this.close(value.id); throw new RpcError('RATE_LIMITED', 'Preview WebSocket buffer exceeded its limit.')
+      if (value.op === 'ws.send' || value.op === 'ws.sendBatch') {
+        if (handle.sending || (value.op === 'ws.sendBatch' && !handle.framed)) {
+          throw new RpcError('REQUEST_CONFLICT', 'Unexpected WebSocket batch.')
         }
-        await new Promise<void>((resolve, reject) => handle.socket.send(data, { binary: value.binary }, error => error ? reject(new RpcError('LOOPBACK_CLOSED', 'Preview socket closed.')) : resolve()))
-        return { sent: true }
+        handle.sending = true
+        try {
+          const parts: LoopbackWsRead['messages'] = value.op === 'ws.send' ? [value] : value.messages
+          for (const part of parts) {
+            const data = Buffer.from(part.data, 'base64')
+            handle.sentBytes += data.length
+            if (handle.sentBytes > this.maxWsPayload || handle.socket.bufferedAmount > 4 * 1024 * 1024) {
+              throw new RpcError('RATE_LIMITED', 'Preview WebSocket buffer exceeded its limit.')
+            }
+            // WebSocket continuation frames preserve one text/binary message even across RPCs.
+            await new Promise<void>((resolve, reject) => handle.socket.send(data,
+              { binary: part.binary, fin: !part.more }, error => error ? reject(new RpcError('LOOPBACK_CLOSED', 'Preview socket closed.')) : resolve()))
+            if (!part.more) handle.sentBytes = 0
+          }
+          return { sent: true }
+        } catch (error) {
+          this.close(value.id, handle)
+          throw error
+        } finally { handle.sending = false }
       }
       if (value.op === 'ws.read') {
         if (handle.reading) throw new RpcError('REQUEST_CONFLICT', 'Only one preview read may be pending.')
         handle.reading = true
         try {
-          if (handle.messages.length === 0 && !handle.closed) await new Promise<void>(resolve => {
+          if (handle.messages.length === handle.cursor && !handle.closed) await new Promise<void>(resolve => {
             const timer = setTimeout(() => { handle.wake = undefined; resolve() }, 20_000)
             handle.wake = () => { clearTimeout(timer); handle.wake = undefined; resolve() }
           })
           let bytes = 0
+          let released = 0
           const messages: LoopbackWsRead['messages'] = []
-          while (handle.messages.length > 0 && bytes < this.maxWsReadBytes) {
-            const message = handle.messages.shift()!; bytes += message.data.length; messages.push(message)
+          while (handle.cursor < handle.messages.length && messages.length < 256) {
+            const message = handle.messages[handle.cursor]!
+            const remaining = this.maxWsReadBytes - bytes
+            const size = Math.ceil(message.data.length / 3) * 4
+            if (size > remaining && messages.length) break
+            const more = handle.framed && size > remaining
+            const take = more ? Math.floor(remaining / 4) * 3 : message.data.length
+            const data = message.data.toString('base64', 0, take)
+            messages.push({ binary: message.binary, data, ...(more ? { more: true } : {}) })
+            if (more) {
+              // The slice retains the original backing store. Keep charging its
+              // full size until the last fragment releases it.
+              message.data = message.data.subarray(take)
+              break
+            }
+            bytes += data.length
+            released += message.cost
+            handle.messages[handle.cursor++] = undefined
           }
-          handle.bytes -= bytes
-          const closed = handle.closed && handle.messages.length === 0
+          if (handle.cursor >= 1024 || handle.cursor === handle.messages.length) {
+            handle.messages = handle.messages.slice(handle.cursor)
+            handle.cursor = 0
+          }
+          handle.bytes -= released
+          if (this.remoteWeb) queuedWebBytes -= released
+          if (handle.paused && handle.bytes < this.maxWsQueueBytes / 8 && handle.messages.length - handle.cursor < this.maxWsQueueMessages / 4) {
+            handle.paused = false
+            handle.socket.resume()
+          }
+          const closed = handle.closed && handle.messages.length === handle.cursor
           if (closed) this.close(value.id, handle)
           return { messages, closed }
         } finally { handle.reading = false }
@@ -251,6 +324,7 @@ export class LoopbackHost {
       handle.request.destroy()
     }
     if (handle?.kind === 'ws') {
+      if (this.remoteWeb) queuedWebBytes -= handle.bytes
       handle.closed = true; handle.messages = []; handle.bytes = 0
       handle.wake?.(); handle.socket.terminate()
     }
@@ -290,6 +364,7 @@ export class LoopbackHost {
       request.on('error', () => finish(new Error('upstream')))
       handle = {
         kind: 'http', port: value.port, request, reading: false, total: 0, touched: Date.now(),
+        batch: this.remoteWeb && value.method === 'GET' && /^\/(assets|plugins)\//.test(value.path),
         streaming: stream, ended: !stream, waiters: [],
       }
       this.handles.set(value.id, handle)
@@ -343,14 +418,30 @@ export class LoopbackHost {
         handshakeTimeout: 15_000, maxPayload: this.maxWsPayload, perMessageDeflate: false,
         ...(this.protocol === 'https:' ? { rejectUnauthorized: this.rejectUnauthorized } : {}),
       })
-      const handle: WsHandle = { kind: 'ws', port: value.port, socket, messages: [], bytes: 0, reading: false, closed: false, touched: Date.now() }
+      const handle: WsHandle = {
+        framed: this.remoteWeb && value.framed === true, sending: false, sentBytes: 0, cursor: 0, paused: false,
+        kind: 'ws', port: value.port, socket, messages: [], bytes: 0, reading: false, closed: false, touched: Date.now(),
+      }
       this.handles.set(value.id, handle)
       socket.once('open', () => resolve({ protocol: socket.protocol }))
       socket.on('message', (data, binary) => {
         if (handle.closed) return
-        const message = { data: Buffer.from(data as Buffer).toString('base64'), binary }
-        if (handle.bytes + message.data.length > this.maxWsQueueBytes || handle.messages.length >= this.maxWsQueueMessages) { this.close(value.id, handle); return }
-        handle.messages.push(message); handle.bytes += message.data.length; handle.wake?.()
+        const buffer = data as Buffer
+        const message = { data: buffer, binary, cost: Math.ceil(buffer.length / 3) * 4 }
+        const count = handle.messages.length - handle.cursor
+        if (handle.bytes + message.cost > this.maxWsQueueBytes || count >= this.maxWsQueueMessages ||
+          (this.remoteWeb && queuedWebBytes + message.cost > WEB_QUEUE_LIMIT)) {
+          this.close(value.id, handle)
+          return
+        }
+        if (this.remoteWeb) queuedWebBytes += message.cost
+        handle.messages.push(message)
+        handle.bytes += message.cost
+        if (this.remoteWeb && (handle.bytes >= this.maxWsQueueBytes / 4 || count >= this.maxWsQueueMessages / 2)) {
+          handle.paused = true
+          socket.pause()
+        }
+        handle.wake?.()
       })
       socket.on('close', () => { handle.closed = true; handle.wake?.(); reject(new Error('closed')) })
       socket.on('error', () => { handle.closed = true; handle.wake?.(); reject(new Error('upstream')) })

@@ -1,3 +1,4 @@
+import { isTunnelRequest } from './remote-web-context.js'
 import type {
   LegacyWireStreamOpen,
   LocalTypertGateway,
@@ -196,7 +197,7 @@ export class TypertGatewaySwitch {
 
   install(): void {
     if (this.installed) return
-    this.runtime.invoke = request => this.selectInvoke(request)
+    this.runtime.invoke = request => isTunnelRequest() ? this.localInvoke(request) : this.selectInvoke(request)
     // The carriers this switch was installed in front of. A target that owns only part of the endpoint
     // space - the command namespace in an rc.2 window, where the ApiProxy switch owns the data plane - must
     // pass every other endpoint down to them. Answering one here sends it to the local shell instead of the
@@ -214,7 +215,7 @@ export class TypertGatewaySwitch {
       this.remoteTarget === undefined && this.remoteAvailability() && !isLocalOnlyEndpoint(endpoint)
     )
     if (previousStream !== undefined) {
-      this.runtime.stream = request => forwards(endpointOf(request))
+      this.runtime.stream = request => isTunnelRequest() ? this.localStream!(request) : forwards(endpointOf(request))
         ? previousStream(request)
         : !this.routesToRemote(endpointOf(request))
           ? this.localStream!(request)
@@ -225,7 +226,9 @@ export class TypertGatewaySwitch {
           )
     }
     if (previousDispatch !== undefined) {
-      this.runtime.dispatchRpc = (endpoint, payload, signal, ...rest) => forwards(endpoint)
+      this.runtime.dispatchRpc = (endpoint, payload, signal, ...rest) => isTunnelRequest(rest[0])
+        ? this.localDispatch!(endpoint, payload, signal, ...rest)
+        : forwards(endpoint)
         ? Promise.resolve(previousDispatch(endpoint, payload, signal, ...rest)).catch(error => {
           // Without a remote target the shell has to work locally, and a failing local call is otherwise
           // invisible: the fallback exists precisely so the user can keep working.
@@ -249,7 +252,7 @@ export class TypertGatewaySwitch {
       const rc1 = usesRc1Arity(open)
       this.runtime.openWireStream = (...callArgs: unknown[]) => {
         const endpoint = callArgs[0] as string
-        if (!this.routesToRemote(endpoint)) {
+        if (isTunnelRequest(callArgs[3]) || !this.routesToRemote(endpoint)) {
           return rc1
             ? Reflect.apply(open, this.runtime, callArgs) as Promise<AsyncIterable<unknown>>
             : (open as CarrierOpen).call(this.runtime, endpoint, callArgs[1], callArgs[2] as AbortSignal)

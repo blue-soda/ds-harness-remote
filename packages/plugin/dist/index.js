@@ -4,6 +4,29 @@ var __export = (target2, all) => {
     __defProp(target2, name2, { get: all[name2], enumerable: true });
 };
 
+// src/remote-web-context.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+var tunnelHeader = "x-dsh-remote-web";
+var tunnelMarker = randomUUID();
+var requestScope = new AsyncLocalStorage();
+var tunnelPeers = /* @__PURE__ */ new WeakSet();
+function isTunnelRequest(peer) {
+  return requestScope.getStore() === true || typeof peer === "object" && peer !== null && tunnelPeers.has(peer);
+}
+function installTunnelContext(ctx) {
+  function marked(req) {
+    if (req.headers[tunnelHeader] !== tunnelMarker) return false;
+    delete req.headers[tunnelHeader];
+    return true;
+  }
+  ctx.on("webserver/request", (req, _res, next) => requestScope.run(marked(req), next));
+  ctx.on("webserver/upgrade", (req, _socket, _head, peer, next) => {
+    if (marked(req) && peer) tunnelPeers.add(peer);
+    return next();
+  });
+}
+
 // src/client-runtime.ts
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -4057,6 +4080,9 @@ var LOOPBACK_MAX_WS_BYTES = 256 * 1024;
 var LOOPBACK_MAX_CONNECTIONS = 16;
 var id = external_exports.string().uuid();
 var data = external_exports.string().max(Math.ceil(LOOPBACK_MAX_BODY_BYTES / 3) * 4).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/);
+var REMOTE_WEB_WS_BYTES = 32 * 1024 * 1024;
+var REMOTE_WEB_PART_BYTES = 768 * 1024;
+var part = external_exports.object({ data, binary: external_exports.boolean(), more: external_exports.literal(true).optional() }).strict();
 var target = {
   port: external_exports.number().int().min(1024).max(65535),
   path: external_exports.string().min(1).max(8192).regex(/^\/(?!\/)[^\x00-\x20\x7f\\]*$/),
@@ -4078,8 +4104,9 @@ var loopbackRequestSchema = external_exports.discriminatedUnion("op", [
   external_exports.object({ op: external_exports.literal("http.head"), id }).strict(),
   external_exports.object({ op: external_exports.literal("http.read"), id }).strict(),
   external_exports.object({ op: external_exports.literal("close"), id }).strict(),
-  external_exports.object({ op: external_exports.literal("ws.open"), id, ...target, protocols: external_exports.array(external_exports.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/)).max(16) }).strict(),
+  external_exports.object({ op: external_exports.literal("ws.open"), id, framed: external_exports.literal(true).optional(), ...target, protocols: external_exports.array(external_exports.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/)).max(16) }).strict(),
   external_exports.object({ op: external_exports.literal("ws.read"), id }).strict(),
+  external_exports.object({ op: external_exports.literal("ws.sendBatch"), id, messages: external_exports.array(part).min(1).max(256).refine((items) => items.reduce((sum, item) => sum + item.data.length, 0) <= 1024 * 1024) }).strict(),
   external_exports.object({ op: external_exports.literal("ws.send"), id, data, binary: external_exports.boolean() }).strict()
 ]);
 
@@ -4564,9 +4591,9 @@ var SecureMessageCodec = class {
       throw new Error("Secure message length is invalid.");
     const message = new Uint8Array(totalBytes);
     let offset = 0;
-    for (const part of assembly.chunks) {
-      message.set(part, offset);
-      offset += part.byteLength;
+    for (const part2 of assembly.chunks) {
+      message.set(part2, offset);
+      offset += part2.byteLength;
     }
     return message;
   }
@@ -4779,7 +4806,7 @@ function summarizeAddress(address) {
   if (address.includes(":"))
     return { addressFamily: "ipv6", addressScope: summarizeIpv6Scope(address) };
   const parts = address.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+  if (parts.length !== 4 || parts.some((part2) => !Number.isInteger(part2) || part2 < 0 || part2 > 255)) {
     return { addressFamily: "unknown", addressScope: "unknown" };
   }
   return { addressFamily: "ipv4", addressScope: summarizeIpv4Scope(parts) };
@@ -4992,9 +5019,9 @@ var RtcChunkCodec = class {
     this.assemblies.delete(messageId);
     const message = new Uint8Array(assembly.receivedBytes);
     let offset = 0;
-    for (const part of assembly.chunks) {
-      message.set(part, offset);
-      offset += part.byteLength;
+    for (const part2 of assembly.chunks) {
+      message.set(part2, offset);
+      offset += part2.byteLength;
     }
     return message;
   }
@@ -13638,7 +13665,7 @@ function normalizeServerUrl(value) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.6.4";
+var PLUGIN_VERSION = "0.6.5";
 
 // src/server-api.ts
 var ENABLED_QR_PROVIDERS = ["github"];
@@ -15130,7 +15157,7 @@ var REJECTED_HELLO_CODES = /* @__PURE__ */ new Set([
 ]);
 
 // src/loopback-preview.ts
-import { randomBytes as randomBytes8, randomUUID } from "node:crypto";
+import { randomBytes as randomBytes8, randomUUID as randomUUID2 } from "node:crypto";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 
@@ -15155,6 +15182,8 @@ function safeErrorCode(error) {
 }
 
 // src/loopback-host.ts
+var queuedWebBytes = 0;
+var WEB_QUEUE_LIMIT = 128 * 1024 * 1024;
 var HOP_HEADERS = /* @__PURE__ */ new Set([
   "connection",
   "keep-alive",
@@ -15188,6 +15217,7 @@ function headerPairs(headers) {
 var LoopbackHost = class {
   constructor(getPorts, onClose, options = {}) {
     this.onClose = onClose;
+    this.remoteWeb = options.remoteWeb === true;
     this.ports = [...getPorts()];
     this.host = options.host ?? "127.0.0.1";
     this.protocol = options.protocol ?? "http:";
@@ -15195,7 +15225,7 @@ var LoopbackHost = class {
     this.maxConnections = options.maxConnections ?? LOOPBACK_MAX_CONNECTIONS;
     this.maxWsPayload = options.maxWsPayload ?? LOOPBACK_MAX_WS_BYTES;
     this.maxWsQueueBytes = options.maxWsQueueBytes ?? 1024 * 1024;
-    this.maxWsReadBytes = options.maxWsReadBytes ?? 1024 * 1024;
+    this.maxWsReadBytes = Math.max(4, options.maxWsReadBytes ?? 1024 * 1024);
     this.maxWsQueueMessages = options.maxWsQueueMessages ?? 256;
     this.idleTimeoutMs = options.idleTimeoutMs ?? 6e4;
     this.timer = setInterval(() => {
@@ -15210,6 +15240,7 @@ var LoopbackHost = class {
   host;
   protocol;
   rejectUnauthorized;
+  remoteWeb;
   maxConnections;
   maxWsPayload;
   maxWsQueueBytes;
@@ -15340,7 +15371,33 @@ var LoopbackHost = class {
           chunk = response.read(Math.min(response.readableLength || LOOPBACK_CHUNK_BYTES, LOOPBACK_CHUNK_BYTES));
           if (chunk === null && response.readableLength > 0) chunk = response.read(Math.min(response.readableLength, LOOPBACK_CHUNK_BYTES));
         }
-        const done = chunk === null && (response.readableEnded || response.destroyed);
+        if (handle.batch && chunk !== null) {
+          const chunks = [chunk];
+          const deadline = Date.now() + 8;
+          let bytes = chunk.length;
+          while (bytes < 512 * 1024 && !response.readableEnded && !response.destroyed) {
+            const next = response.read(Math.min(response.readableLength || 1, 512 * 1024 - bytes));
+            if (next) {
+              chunks.push(next);
+              bytes += next.length;
+              continue;
+            }
+            if (response.complete || Date.now() >= deadline) break;
+            await new Promise((resolve5) => {
+              const ready = () => {
+                clearTimeout(timer);
+                response.off("readable", ready);
+                response.off("end", ready);
+                response.off("close", ready);
+                resolve5();
+              };
+              const timer = setTimeout(ready, deadline - Date.now());
+              response.once("readable", ready).once("end", ready).once("close", ready);
+            });
+          }
+          if (chunks.length > 1) chunk = Buffer.concat(chunks, bytes);
+        }
+        const done = chunk === null && (response.readableEnded || response.destroyed) || this.remoteWeb && response.complete && response.readableLength === 0;
         if (done && !response.complete) throw new Error("truncated");
         handle.total += chunk?.length ?? 0;
         if (handle.total > 64 * 1024 * 1024) throw new Error("size");
@@ -15354,20 +15411,39 @@ var LoopbackHost = class {
       }
     }
     if (handle.kind === "ws") {
-      if (value.op === "ws.send") {
-        const data2 = Buffer.from(value.data, "base64");
-        if (data2.length > this.maxWsPayload || handle.socket.bufferedAmount > 4 * 1024 * 1024) {
-          this.close(value.id);
-          throw new RpcError("RATE_LIMITED", "Preview WebSocket buffer exceeded its limit.");
+      if (value.op === "ws.send" || value.op === "ws.sendBatch") {
+        if (handle.sending || value.op === "ws.sendBatch" && !handle.framed) {
+          throw new RpcError("REQUEST_CONFLICT", "Unexpected WebSocket batch.");
         }
-        await new Promise((resolve5, reject) => handle.socket.send(data2, { binary: value.binary }, (error) => error ? reject(new RpcError("LOOPBACK_CLOSED", "Preview socket closed.")) : resolve5()));
-        return { sent: true };
+        handle.sending = true;
+        try {
+          const parts = value.op === "ws.send" ? [value] : value.messages;
+          for (const part2 of parts) {
+            const data2 = Buffer.from(part2.data, "base64");
+            handle.sentBytes += data2.length;
+            if (handle.sentBytes > this.maxWsPayload || handle.socket.bufferedAmount > 4 * 1024 * 1024) {
+              throw new RpcError("RATE_LIMITED", "Preview WebSocket buffer exceeded its limit.");
+            }
+            await new Promise((resolve5, reject) => handle.socket.send(
+              data2,
+              { binary: part2.binary, fin: !part2.more },
+              (error) => error ? reject(new RpcError("LOOPBACK_CLOSED", "Preview socket closed.")) : resolve5()
+            ));
+            if (!part2.more) handle.sentBytes = 0;
+          }
+          return { sent: true };
+        } catch (error) {
+          this.close(value.id, handle);
+          throw error;
+        } finally {
+          handle.sending = false;
+        }
       }
       if (value.op === "ws.read") {
         if (handle.reading) throw new RpcError("REQUEST_CONFLICT", "Only one preview read may be pending.");
         handle.reading = true;
         try {
-          if (handle.messages.length === 0 && !handle.closed) await new Promise((resolve5) => {
+          if (handle.messages.length === handle.cursor && !handle.closed) await new Promise((resolve5) => {
             const timer = setTimeout(() => {
               handle.wake = void 0;
               resolve5();
@@ -15379,14 +15455,36 @@ var LoopbackHost = class {
             };
           });
           let bytes = 0;
+          let released = 0;
           const messages = [];
-          while (handle.messages.length > 0 && bytes < this.maxWsReadBytes) {
-            const message = handle.messages.shift();
-            bytes += message.data.length;
-            messages.push(message);
+          while (handle.cursor < handle.messages.length && messages.length < 256) {
+            const message = handle.messages[handle.cursor];
+            const remaining = this.maxWsReadBytes - bytes;
+            const size = Math.ceil(message.data.length / 3) * 4;
+            if (size > remaining && messages.length) break;
+            const more = handle.framed && size > remaining;
+            const take = more ? Math.floor(remaining / 4) * 3 : message.data.length;
+            const data2 = message.data.toString("base64", 0, take);
+            messages.push({ binary: message.binary, data: data2, ...more ? { more: true } : {} });
+            if (more) {
+              message.data = message.data.subarray(take);
+              break;
+            }
+            bytes += data2.length;
+            released += message.cost;
+            handle.messages[handle.cursor++] = void 0;
           }
-          handle.bytes -= bytes;
-          const closed = handle.closed && handle.messages.length === 0;
+          if (handle.cursor >= 1024 || handle.cursor === handle.messages.length) {
+            handle.messages = handle.messages.slice(handle.cursor);
+            handle.cursor = 0;
+          }
+          handle.bytes -= released;
+          if (this.remoteWeb) queuedWebBytes -= released;
+          if (handle.paused && handle.bytes < this.maxWsQueueBytes / 8 && handle.messages.length - handle.cursor < this.maxWsQueueMessages / 4) {
+            handle.paused = false;
+            handle.socket.resume();
+          }
+          const closed = handle.closed && handle.messages.length === handle.cursor;
           if (closed) this.close(value.id, handle);
           return { messages, closed };
         } finally {
@@ -15413,6 +15511,7 @@ var LoopbackHost = class {
       handle.request.destroy();
     }
     if (handle?.kind === "ws") {
+      if (this.remoteWeb) queuedWebBytes -= handle.bytes;
       handle.closed = true;
       handle.messages = [];
       handle.bytes = 0;
@@ -15472,6 +15571,7 @@ var LoopbackHost = class {
         reading: false,
         total: 0,
         touched: Date.now(),
+        batch: this.remoteWeb && value.method === "GET" && /^\/(assets|plugins)\//.test(value.path),
         streaming: stream,
         ended: !stream,
         waiters: []
@@ -15528,18 +15628,39 @@ var LoopbackHost = class {
         perMessageDeflate: false,
         ...this.protocol === "https:" ? { rejectUnauthorized: this.rejectUnauthorized } : {}
       });
-      const handle = { kind: "ws", port: value.port, socket, messages: [], bytes: 0, reading: false, closed: false, touched: Date.now() };
+      const handle = {
+        framed: this.remoteWeb && value.framed === true,
+        sending: false,
+        sentBytes: 0,
+        cursor: 0,
+        paused: false,
+        kind: "ws",
+        port: value.port,
+        socket,
+        messages: [],
+        bytes: 0,
+        reading: false,
+        closed: false,
+        touched: Date.now()
+      };
       this.handles.set(value.id, handle);
       socket.once("open", () => resolve5({ protocol: socket.protocol }));
       socket.on("message", (data2, binary) => {
         if (handle.closed) return;
-        const message = { data: Buffer.from(data2).toString("base64"), binary };
-        if (handle.bytes + message.data.length > this.maxWsQueueBytes || handle.messages.length >= this.maxWsQueueMessages) {
+        const buffer = data2;
+        const message = { data: buffer, binary, cost: Math.ceil(buffer.length / 3) * 4 };
+        const count = handle.messages.length - handle.cursor;
+        if (handle.bytes + message.cost > this.maxWsQueueBytes || count >= this.maxWsQueueMessages || this.remoteWeb && queuedWebBytes + message.cost > WEB_QUEUE_LIMIT) {
           this.close(value.id, handle);
           return;
         }
+        if (this.remoteWeb) queuedWebBytes += message.cost;
         handle.messages.push(message);
-        handle.bytes += message.data.length;
+        handle.bytes += message.cost;
+        if (this.remoteWeb && (handle.bytes >= this.maxWsQueueBytes / 4 || count >= this.maxWsQueueMessages / 2)) {
+          handle.paused = true;
+          socket.pause();
+        }
         handle.wake?.();
       });
       socket.on("close", () => {
@@ -15628,7 +15749,7 @@ var LoopbackPreview = class {
         socket.destroy();
         return;
       }
-      const id4 = randomUUID();
+      const id4 = randomUUID2();
       const headers = this.headers(req, port);
       const protocols = (req.headers["sec-websocket-protocol"] ?? "").split(",").map((item) => item.trim()).filter(Boolean);
       void this.client.rpc("loopback.call", { op: "ws.open", id: id4, port, path: req.url ?? "/", headers, protocols }, this.lifetime.signal).then((result) => {
@@ -15668,7 +15789,7 @@ var LoopbackPreview = class {
     return cleanHeaders(headerPairs(req.headers)).filter(([name2]) => !["origin", "referer"].includes(name2.toLowerCase())).concat(req.headers.origin === void 0 ? [] : [["origin", `http://127.0.0.1:${port}`]]);
   }
   async http(port, authority, req, res) {
-    const id4 = randomUUID();
+    const id4 = randomUUID2();
     const controller = new AbortController();
     const abort = () => {
       controller.abort();
@@ -16468,7 +16589,7 @@ function fileChangeText(value) {
   return boundedText(changes.length === 0 ? "File changes" : changes.join("\n"));
 }
 function textArray(value) {
-  return Array.isArray(value) && value.every((part) => typeof part === "string") ? boundedText(value.join("\n")) : void 0;
+  return Array.isArray(value) && value.every((part2) => typeof part2 === "string") ? boundedText(value.join("\n")) : void 0;
 }
 function compactUnknown(value) {
   if (value === void 0 || value === null)
@@ -16535,8 +16656,8 @@ function base64ToBytes(value) {
     throw invalidResponse("transfer data");
   return bytes;
 }
-function invalidResponse(part) {
-  return new RemoteGatewayError("INVALID_MESSAGE", `The Host returned an invalid Codex ${part}.`);
+function invalidResponse(part2) {
+  return new RemoteGatewayError("INVALID_MESSAGE", `The Host returned an invalid Codex ${part2}.`);
 }
 function codexStreamCloseReason(value) {
   return value === "cancelled" || value === "completed" || value === "failed" || value === "peer-disconnected" ? value : "failed";
@@ -16775,7 +16896,7 @@ var ApiProxySwitch = class {
       configurable: true,
       enumerable: true,
       writable: true,
-      value: (...args) => this.mode === "remote" ? this.requireRemote().respond(...args) : this.localRespond(...args)
+      value: (...args) => !isTunnelRequest() && this.mode === "remote" ? this.requireRemote().respond(...args) : this.localRespond(...args)
     });
     this.installed = true;
   }
@@ -16811,7 +16932,7 @@ var ApiProxySwitch = class {
     this.installed = false;
   }
   selected(domain) {
-    if (this.mode === "local") return this.originalDomain(domain);
+    if (isTunnelRequest() || this.mode === "local") return this.originalDomain(domain);
     return this.requireRemote()[domain];
   }
   originalDomain(domain) {
@@ -20568,9 +20689,9 @@ function itemText2(value) {
   if (typeof value.content === "string") return value.content;
   const content = Array.isArray(value.content) ? value.content : Array.isArray(value.input) ? value.input : void 0;
   if (content !== void 0) {
-    const text = content.map((part) => {
-      if (typeof part === "string") return part;
-      const block = record3(part);
+    const text = content.map((part2) => {
+      if (typeof part2 === "string") return part2;
+      const block = record3(part2);
       return string2(block.text) ?? string2(block.content) ?? "";
     }).filter(Boolean).join("\n");
     if (text !== "") return text;
@@ -20620,7 +20741,7 @@ function fileChangeSummary(item) {
     const change = record3(value);
     const path = string2(change.path);
     const kind = typeof change.kind === "string" ? change.kind : string2(record3(change.kind).type);
-    return [kind, path].filter((part) => part !== void 0 && part.length > 0).join(" ");
+    return [kind, path].filter((part2) => part2 !== void 0 && part2.length > 0).join(" ");
   }).filter(Boolean);
   return changes.length === 0 ? "File changes completed." : changes.join("\n");
 }
@@ -20973,20 +21094,20 @@ var TypertGatewaySwitch = class {
   }
   install() {
     if (this.installed) return;
-    this.runtime.invoke = (request) => this.selectInvoke(request);
+    this.runtime.invoke = (request) => isTunnelRequest() ? this.localInvoke(request) : this.selectInvoke(request);
     const previousStream = this.runtime.stream?.bind(this.runtime);
     const previousDispatch = this.runtime.dispatchRpc?.bind(this.runtime);
     const previousOpen = this.runtime.openWireStream;
     const forwards = (endpoint) => this.remoteTarget === void 0 && this.remoteAvailability() && !isLocalOnlyEndpoint(endpoint);
     if (previousStream !== void 0) {
-      this.runtime.stream = (request) => forwards(endpointOf(request)) ? previousStream(request) : !this.routesToRemote(endpointOf(request)) ? this.localStream(request) : this.withLocalFallback(
+      this.runtime.stream = (request) => isTunnelRequest() ? this.localStream(request) : forwards(endpointOf(request)) ? previousStream(request) : !this.routesToRemote(endpointOf(request)) ? this.localStream(request) : this.withLocalFallback(
         endpointOf(request),
         () => this.remoteTarget.open(endpointOf(request), { args: request.args }, request.signal ?? new AbortController().signal),
         () => this.localStream(request)
       );
     }
     if (previousDispatch !== void 0) {
-      this.runtime.dispatchRpc = (endpoint, payload, signal, ...rest) => forwards(endpoint) ? Promise.resolve(previousDispatch(endpoint, payload, signal, ...rest)).catch((error) => {
+      this.runtime.dispatchRpc = (endpoint, payload, signal, ...rest) => isTunnelRequest(rest[0]) ? this.localDispatch(endpoint, payload, signal, ...rest) : forwards(endpoint) ? Promise.resolve(previousDispatch(endpoint, payload, signal, ...rest)).catch((error) => {
         console.warn("[dsh-remote] local call failed with no remote target selected", {
           endpoint,
           code: typeof error === "object" && error !== null && "code" in error ? String(error.code) : void 0,
@@ -21004,7 +21125,7 @@ var TypertGatewaySwitch = class {
       const rc1 = usesRc1Arity(open2);
       this.runtime.openWireStream = (...callArgs) => {
         const endpoint = callArgs[0];
-        if (!this.routesToRemote(endpoint)) {
+        if (isTunnelRequest(callArgs[3]) || !this.routesToRemote(endpoint)) {
           return rc1 ? Reflect.apply(open2, this.runtime, callArgs) : open2.call(this.runtime, endpoint, callArgs[1], callArgs[2]);
         }
         const signal = rc1 ? callArgs[4] : callArgs[2];
@@ -21278,7 +21399,7 @@ function nodeBinaryCandidates() {
   add3(process.env.DSH_REMOTE_NODE);
   add3(process.env.NODE);
   if (process.versions.electron === void 0) add3(process.execPath);
-  for (const part of (process.env.PATH ?? "").split(delimiter)) add3(join5(part, process.platform === "win32" ? "node.exe" : "node"));
+  for (const part2 of (process.env.PATH ?? "").split(delimiter)) add3(join5(part2, process.platform === "win32" ? "node.exe" : "node"));
   add3("/opt/homebrew/bin/node");
   add3("/usr/local/bin/node");
   add3("/usr/bin/node");
@@ -22266,7 +22387,7 @@ function isIpv4Family(family) {
 }
 function isUsableIpv4(ip) {
   const parts = ip.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  if (parts.length !== 4 || parts.some((part2) => !Number.isInteger(part2) || part2 < 0 || part2 > 255)) return false;
   if (parts[0] === 0 || parts[0] === 127 || parts[0] >= 224) return false;
   if (parts[0] === 169 && parts[1] === 254) return false;
   return !isCgnat(ip);
@@ -24494,12 +24615,12 @@ async function waitForCodexFrames(stream, signal) {
 function isVersionAtLeast(value, minimum) {
   const match = value?.match(/^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
   if (match === void 0 || match === null) return false;
-  const version = match.slice(1, 4).map((part) => Number(part));
+  const version = match.slice(1, 4).map((part2) => Number(part2));
   for (let index = 0; index < minimum.length; index += 1) {
-    const part = version[index] ?? 0;
+    const part2 = version[index] ?? 0;
     const expected = minimum[index] ?? 0;
-    if (part > expected) return true;
-    if (part < expected) return false;
+    if (part2 > expected) return true;
+    if (part2 < expected) return false;
   }
   return true;
 }
@@ -24525,7 +24646,7 @@ function iceServersForAttempt(attempt, iceServers) {
 }
 
 // src/client-target-store.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import { chmod as chmod2, mkdir as mkdir2, readFile as readFile3, writeFile as writeFile2 } from "node:fs/promises";
 import { join as join7 } from "node:path";
 var FILE_NAME = "client-target.json";
@@ -24581,7 +24702,7 @@ var ClientTargetStore = class {
     };
     await mkdir2(this.directory, { recursive: true, mode: 448 });
     await sweepStaleTemporaries(this.directory);
-    const temporary = this.file + "." + String(process.pid) + "." + randomUUID2() + ".tmp";
+    const temporary = this.file + "." + String(process.pid) + "." + randomUUID3() + ".tmp";
     await writeFile2(temporary, JSON.stringify(value, null, 2) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
     await chmod2(temporary, 384);
     await replaceFile(temporary, this.file);
@@ -24983,7 +25104,7 @@ var ControlStatusStream = class {
 };
 
 // src/codex/domain.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 import { Buffer as Buffer4 } from "node:buffer";
 import { accessSync, constants, existsSync as existsSync3, readFileSync, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
 import { readdir as readdir2, realpath, stat as stat4 } from "node:fs/promises";
@@ -26518,7 +26639,7 @@ var CodexRemoteDomain = class {
       await appServer.respond(message.id, { decision: "decline" });
       return;
     }
-    const requestHandle = randomUUID3();
+    const requestHandle = randomUUID4();
     this.approvals.set(requestHandle, {
       upstreamId: message.id,
       connectionId: owner.connectionId,
@@ -27216,6 +27337,7 @@ var PluginControlRuntime = class {
   }
   async handle(endpoint, payload, signal) {
     try {
+      if (isTunnelRequest() && endpoint === "status") return ok3(this.hostOnlyStatus());
       if (endpoint === "settings.development.set") return ok3(await this.setDevelopment(payload));
       if (endpoint === "settings.get") {
         await this.reconcileWithDeepSeek();
@@ -27763,7 +27885,7 @@ var TerminalPolicy = class {
 };
 
 // src/service.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 
 // src/connection-controller.ts
 var ConnectionController = class {
@@ -31261,7 +31383,7 @@ var HostPluginRuntime = class {
     let reportedVersion;
     let errorCode7;
     try {
-      const response = await this.apiProxy?.host.describe({ rpcId: randomUUID4(), payload: {} });
+      const response = await this.apiProxy?.host.describe({ rpcId: randomUUID5(), payload: {} });
       if (response === void 0) throw new Error("ApiProxy is unavailable");
       if (!response.result.ok) {
         errorCode7 = response.result.error.code;
@@ -31370,7 +31492,8 @@ var DshWebRemote = class {
     rejectUnauthorized: !LOOPBACK_HOSTS.has(target2.host),
     maxConnections: MAX_DSH_WEB_CONNECTIONS,
     // DSH's native stream mux frames can exceed the preview defaults.
-    maxWsPayload: 32 * 1024 * 1024,
+    maxWsPayload: REMOTE_WEB_WS_BYTES,
+    remoteWeb: true,
     maxWsQueueBytes: 64 * 1024 * 1024,
     // One ws.read must fit the secure RPC message limit (4 MiB). Queueing is
     // wider, but each Host response carries at most this batch.
@@ -31388,7 +31511,7 @@ var DshWebRemote = class {
     const resolved = this.resolveTarget();
     if (resolved === void 0) return { available: false, reason: "web-server-unavailable" };
     if (this.cookie?.target.authority === resolved.authority || this.launchToken(resolved) !== void 0) {
-      return { available: true, port: resolved.port };
+      return { available: true, framed: true, port: resolved.port };
     }
     return { available: false, reason: "token-unavailable" };
   }
@@ -31405,12 +31528,12 @@ var DshWebRemote = class {
       const cookie = await this.ensureCookie(target2);
       const transformed = {
         ...value,
-        headers: requestHeaders(
+        headers: [...requestHeaders(
           value.headers,
           target2,
           cookie,
           value.op === "http.open" && isCompressibleAssetPath(value.path)
-        )
+        ), [tunnelHeader, tunnelMarker]]
       };
       const result2 = await this.ensureLoopback(target2).call(transformed);
       if (value.op === "http.open") return stripResponseCookies(result2);
@@ -31530,7 +31653,7 @@ var DshWebRemote = class {
   }
 };
 function requestHeaders(headers, target2, cookie, compress = false) {
-  const omitted = /* @__PURE__ */ new Set(["cookie", "authorization", "origin", "referer", "accept-encoding", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"]);
+  const omitted = /* @__PURE__ */ new Set([tunnelHeader, "cookie", "authorization", "origin", "referer", "accept-encoding", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"]);
   const origin = `${target2.protocol}//${target2.authority}`;
   const encoding = compress ? headers.find(([name2]) => name2.toLowerCase() === "accept-encoding")?.[1] : void 0;
   return [
@@ -32411,6 +32534,7 @@ async function activate(ctx, readConfig, entryId, tuiBinding) {
     emit(webServer2, "webserver/entry-url", baseUrl, entries);
     return entries;
   };
+  if (webServer !== void 0) installTunnelContext(ctx);
   const remoteWebFactory = () => new DshWebRemote({
     webServer: readDshWebServer,
     webApp: readDshWebApp,

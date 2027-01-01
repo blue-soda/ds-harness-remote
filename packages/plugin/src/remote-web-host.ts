@@ -1,6 +1,7 @@
 import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { loopbackRequestSchema, type LoopbackRequest } from '@dsh-remote/protocol'
+import { tunnelHeader, tunnelMarker } from './remote-web-context.js'
+import { REMOTE_WEB_WS_BYTES, loopbackRequestSchema, type LoopbackRequest } from '@dsh-remote/protocol'
 import { LoopbackHost, type LoopbackHostOptions } from './loopback-host.js'
 import { RpcError } from './safe-error.js'
 
@@ -79,7 +80,8 @@ export class DshWebRemote {
     rejectUnauthorized: !LOOPBACK_HOSTS.has(target.host),
     maxConnections: MAX_DSH_WEB_CONNECTIONS,
     // DSH's native stream mux frames can exceed the preview defaults.
-    maxWsPayload: 32 * 1024 * 1024,
+    maxWsPayload: REMOTE_WEB_WS_BYTES,
+    remoteWeb: true,
     maxWsQueueBytes: 64 * 1024 * 1024,
     // One ws.read must fit the secure RPC message limit (4 MiB). Queueing is
     // wider, but each Host response carries at most this batch.
@@ -96,11 +98,11 @@ export class DshWebRemote {
   constructor(private readonly environment: DshWebEnvironment) {}
 
   /** Report whether the current Host can serve its DSH Web UI. Never returns credentials. */
-  async describe(): Promise<{ available: boolean; port?: number; reason?: string }> {
+  async describe(): Promise<{ available: boolean; framed?: true; port?: number; reason?: string }> {
     const resolved = this.resolveTarget()
     if (resolved === undefined) return { available: false, reason: 'web-server-unavailable' }
     if (this.cookie?.target.authority === resolved.authority || this.launchToken(resolved) !== undefined) {
-      return { available: true, port: resolved.port }
+      return { available: true, framed: true, port: resolved.port }
     }
     return { available: false, reason: 'token-unavailable' }
   }
@@ -118,12 +120,12 @@ export class DshWebRemote {
       const cookie = await this.ensureCookie(target)
       const transformed = {
         ...value,
-        headers: requestHeaders(
+        headers: [...requestHeaders(
           value.headers,
           target,
           cookie,
           value.op === 'http.open' && isCompressibleAssetPath(value.path),
-        ),
+        ), [tunnelHeader, tunnelMarker]] as Array<[string, string]>,
       }
       const result = await this.ensureLoopback(target).call(transformed)
       if (value.op === 'http.open') return stripResponseCookies(result)
@@ -266,7 +268,7 @@ export function requestHeaders(
   cookie: string,
   compress = false,
 ): Array<[string, string]> {
-  const omitted = new Set(['cookie', 'authorization', 'origin', 'referer', 'accept-encoding', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user'])
+  const omitted = new Set([tunnelHeader, 'cookie', 'authorization', 'origin', 'referer', 'accept-encoding', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user'])
   const origin = `${target.protocol}//${target.authority}`
   // The DSH Web frontend can gzip its large plugin and asset bundles. Keep the
   // browser's encodings only for those paths; documents and API responses stay

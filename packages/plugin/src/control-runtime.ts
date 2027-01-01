@@ -1,3 +1,4 @@
+import { isTunnelRequest } from './remote-web-context.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -141,6 +142,7 @@ export class PluginControlRuntime {
 
   private async handle(endpoint: string, payload: unknown, signal: AbortSignal): Promise<RpcResult<unknown>> {
     try {
+      if (isTunnelRequest() && endpoint === 'status') return ok(this.hostOnlyStatus())
       if (endpoint === 'settings.development.set') return ok(await this.setDevelopment(payload))
       if (endpoint === 'settings.get') {
         // Only an explicit poll reconciles the session. Rendering a mutation's

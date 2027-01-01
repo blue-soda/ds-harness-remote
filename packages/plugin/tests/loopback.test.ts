@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { once } from 'node:events'
-import { createServer, request, type Server } from 'node:http'
+import { createServer, request, type Server, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { LoopbackHost } from '../src/loopback-host.js'
@@ -219,4 +219,41 @@ describe('restricted loopback HTTP / WebSocket preview', () => {
     await preview.close()
     await expect(get(url)).rejects.toThrow()
   })
+})
+
+it('coalesces Remote Web asset reads without changing the response bytes', async () => {
+  const body = Buffer.alloc(2 * 1024 * 1024 + 5, 17)
+  const port = await listen(createServer((_req, res) => res.end(body)))
+  const tunnel = new LoopbackHost(() => [port], undefined, { remoteWeb: true })
+  cleanup.push(() => tunnel.closeAll())
+  const id = randomUUID()
+  await tunnel.call({ op: 'http.open', id, port, path: '/assets/app.js', method: 'GET', headers: [] })
+  const chunks = []
+  for (;;) {
+    const read = await tunnel.call({ op: 'http.read', id }) as LoopbackRead
+    chunks.push(Buffer.from(read.data, 'base64'))
+    if (read.done) break
+  }
+  expect(Buffer.concat(chunks).equals(body)).toBe(true)
+  expect(chunks.length).toBeLessThan(20)
+})
+
+it('keeps a still-open Remote Web response alive until the upstream ends it', async () => {
+  let response: ServerResponse | undefined
+  const port = await listen(createServer((_req, res) => {
+    response = res
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.write('first')
+  }))
+  const tunnel = new LoopbackHost(() => [port], undefined, { remoteWeb: true })
+  cleanup.push(() => { response?.end(); tunnel.closeAll() })
+  const id = randomUUID()
+  await tunnel.call({ op: 'http.open', id, port, path: '/assets/stream.js', method: 'GET', headers: [] })
+  const first = await tunnel.call({ op: 'http.read', id }) as LoopbackRead
+  expect(first.done).toBe(false)
+  expect(Buffer.from(first.data, 'base64').toString()).toBe('first')
+  response!.end('last')
+  const second = await tunnel.call({ op: 'http.read', id }) as LoopbackRead
+  expect(second.done).toBe(true)
+  expect(Buffer.from(second.data, 'base64').toString()).toBe('last')
 })

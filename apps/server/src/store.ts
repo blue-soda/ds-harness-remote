@@ -115,6 +115,17 @@ function loadState(file: string): z.infer<typeof stateSchema> {
  */
 export class Store {
   private state: z.infer<typeof stateSchema>
+  onSessionRevoked: (digest: string) => void = () => {}
+
+  webSessionExpiry(digest: string): number | undefined {
+    return this.state.webSessions[digest]?.expires
+  }
+
+  private dropWebSession(digest: string): void {
+    delete this.state.webSessions[digest]
+    this.onSessionRevoked(digest)
+  }
+
   onInvalidate: (id: string, account: string) => void = () => {}
   /** Called after a password change, so process-local browser sessions can be dropped too. */
   onPasswordChanged: (account: string) => void = () => {}
@@ -137,7 +148,7 @@ export class Store {
   createWebSession(accountName: string, ttlMs: number, sourceDeviceId?: string): string {
     if (this.account(accountName) === undefined) throw new ApiError('AUTH_INVALID', 401)
     for (const [key, session] of Object.entries(this.state.webSessions)) {
-      if (session.expires <= Date.now()) delete this.state.webSessions[key]
+      if (session.expires <= Date.now()) this.dropWebSession(key)
     }
     if (Object.keys(this.state.webSessions).length >= 4096) throw new ApiError('RATE_LIMITED', 429)
     const value = secret()
@@ -156,7 +167,7 @@ export class Store {
     const session = this.state.webSessions[digest]
     if (session === undefined) return undefined
     if (session.expires <= Date.now()) {
-      delete this.state.webSessions[digest]
+      this.dropWebSession(digest)
       this.save()
       return undefined
     }
@@ -167,14 +178,14 @@ export class Store {
   revokeWebSession(value: string): void {
     const digest = hash(value)
     if (this.state.webSessions[digest] === undefined) return
-    delete this.state.webSessions[digest]
+    this.dropWebSession(digest)
     this.save()
   }
 
   /** Remove every browser session opened from one Host's workspace link. */
   private dropWebSessionsFromDevice(deviceId: string): void {
     for (const [key, session] of Object.entries(this.state.webSessions)) {
-      if (session.sourceDeviceId === deviceId) delete this.state.webSessions[key]
+      if (session.sourceDeviceId === deviceId) this.dropWebSession(key)
     }
   }
 
@@ -268,7 +279,7 @@ export class Store {
       // Long-lived PWA sessions are an account credential too: a password change
       // must not leave a browser signed in with the old key.
       for (const [key, session] of Object.entries(this.state.webSessions)) {
-        if (session.account === name) delete this.state.webSessions[key]
+        if (session.account === name) this.dropWebSession(key)
       }
       this.save()
       this.onPasswordChanged(name)

@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RemoteClientCore } from '@dsh-remote/client-core'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { WebSocket } from 'ws'
+import { WebSocket, WebSocketServer } from 'ws'
 import { createControlFrame } from '@dsh-remote/protocol'
 import { NoiseIkSession, createNoisePrologue, generateKeyPair, toBase64Url, fromBase64Url } from '../../../packages/crypto/src/index.js'
 import { createRemoteServer } from '../src/server.js'
@@ -533,4 +534,100 @@ describe('host control switch', () => {
     const item = listed.data.items.find((entry: { deviceId: string }) => entry.deviceId === h.deviceId)
     expect(item).toMatchObject({ hostControl: false, online: false })
   })
+})
+
+it('keeps an incoming Host link alive when the same device closes its client role', async () => {
+  const ctx = await connection()
+  const panel = await socket(ctx.h, { role: 'client' })
+  await panel.next('hello.ack')
+  const closed = once(panel.ws, 'close')
+  panel.ws.close()
+  await closed
+  await handshake(ctx)
+  expect(ctx.client.messages.some(message => message.type === 'error')).toBe(false)
+})
+
+it('releases a timed out HTTP handle without resetting the shared browser bridge', async () => {
+  const h = await device('host')
+  const host = await socket(h)
+  await host.next('hello.ack')
+  const connect = vi.spyOn(RemoteClientCore.prototype, 'connect').mockResolvedValue(undefined)
+  const close = vi.spyOn(RemoteClientCore.prototype, 'close').mockResolvedValue(undefined)
+  const rpc = vi.spyOn(RemoteClientCore.prototype, 'rpc')
+    .mockResolvedValueOnce({ available: true, port: 3000 })
+    .mockRejectedValueOnce(Object.assign(new Error('slow'), { code: 'RPC_TIMEOUT' }))
+    .mockResolvedValueOnce({ closed: true })
+    .mockResolvedValueOnce({ status: 200, headers: [] })
+    .mockResolvedValueOnce({ done: true, data: Buffer.from('ok').toString('base64') })
+  try {
+    const read = () => fetch(base + '/app/remote/' + h.deviceId + '/assets/test.js',
+      { headers: { authorization: 'Bearer ' + accountToken } })
+    expect((await read()).status).toBe(502)
+    expect(rpc.mock.calls[2]?.[1]).toEqual({ op: 'close', id: rpc.mock.calls[1]?.[1].id })
+    expect(await (await read()).text()).toBe('ok')
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(close).not.toHaveBeenCalled()
+  } finally {
+    app.remoteWeb.closeHost(account, h.deviceId)
+    vi.restoreAllMocks()
+  }
+})
+
+it('revokes a short-lived account session and its browser socket when a Host link is redeemed', async () => {
+  const h = await device('host')
+  const key = randomBytes(32).toString('base64url')
+  expect((await request('/devices/self/browser-access', 'POST', {
+    hash: createHash('sha256').update(key).digest('hex'),
+  }, h.accessToken)).status).toBe(200)
+  // Stand in for the Host's DSH Web mux: the Server has already tracked the
+  // raw socket, so accepting the upgrade keeps it open until the session dies.
+  const upgrades = new WebSocketServer({ noServer: true })
+  const accept = vi.spyOn(app.remoteWeb, 'handleUpgrade').mockImplementation(async (req, socket, head) => {
+    upgrades.handleUpgrade(req, socket, head, () => {})
+  })
+  const client = new WebSocket(base.replace('http:', 'ws:') + '/app/remote/' + h.deviceId + '/api/remote.mux', {
+    headers: { authorization: 'Bearer ' + accountToken },
+  })
+  sockets.push(client)
+  try {
+    await once(client, 'open')
+    const closed = once(client, 'close')
+    expect((await request('/auth/browser-access/redeem', 'POST', { key }, accountToken)).status).toBe(200)
+    await closed
+    expect((await request('/auth/me', 'GET', undefined, accountToken)).status).toBe(401)
+  } finally {
+    accept.mockRestore()
+    for (const socket of upgrades.clients) socket.terminate()
+    await new Promise<void>(resolve => { upgrades.close(() => resolve()) })
+  }
+})
+
+it('re-negotiates Remote Web framing when the Host plugin version changes', async () => {
+  const h = await device('host')
+  const host = await socket(h)
+  await host.next('hello.ack')
+  const connect = vi.spyOn(RemoteClientCore.prototype, 'connect').mockResolvedValue(undefined)
+  const close = vi.spyOn(RemoteClientCore.prototype, 'close').mockResolvedValue(undefined)
+  const rpc = vi.spyOn(RemoteClientCore.prototype, 'rpc')
+    .mockResolvedValueOnce({ available: true, port: 3000 })
+    .mockResolvedValueOnce({ status: 200, headers: [] })
+    .mockResolvedValueOnce({ done: true, data: Buffer.from('ok').toString('base64') })
+    .mockResolvedValueOnce({ available: true, framed: true, port: 3000 })
+    .mockResolvedValueOnce({ status: 200, headers: [] })
+    .mockResolvedValueOnce({ done: true, data: Buffer.from('ok').toString('base64') })
+  try {
+    const read = () => fetch(base + '/app/remote/' + h.deviceId + '/assets/test.js',
+      { headers: { authorization: 'Bearer ' + accountToken } })
+    const describes = () => rpc.mock.calls.filter(call => call[0] === 'remoteWeb.describe').length
+    expect((await read()).status).toBe(200)
+    expect(describes()).toBe(1)
+    app.store.touch(h.deviceId, '0.6.5')
+    expect((await read()).status).toBe(200)
+    expect(describes()).toBe(2)
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(close).not.toHaveBeenCalled()
+  } finally {
+    app.remoteWeb.closeHost(account, h.deviceId)
+    vi.restoreAllMocks()
+  }
 })

@@ -121,7 +121,14 @@ node --import tsx/esm scripts/remote-e2e.mts --against=<id|name> browse-codex   
 
 ## Validation Baseline
 
-当前验证基线（2027-01-01，Remote **0.6.4**）：
+当前验证基线（2027-01-01，Remote **0.6.5**）
+
+- `pnpm -r check`、插件包校验、插件及 Server 构建通过。`pnpm -r test` 共 930 通过、3 跳过。
+- 0.6.5 收尾：重新兑换链接会撤销短会话及其 WebSocket；Host 插件版本变化后 Server 重新探测 `framed`；`protocol.md` 已同步分片/批量字段与 Remote Web 限额，并补充对应回归测试。
+- DSH 0.3.0-rc.5 与 0.4.0-rc.2 的本地双实例验证覆盖面板双向连接、浏览器选定 Host、退出远程模式、轮换链接和两种上传。两端还验证了隔离的移动端 Chromium 上下文中从 PWA 启动地址粘贴链接、重新进入和选择 Host。自动选路在本地 Server 上实际使用 Relay。0.6.5 收尾后重新运行了这两端的强制 Relay smoke，均通过；0.3.0-rc.5 的 `session/searchStream` 检查按版本条件跳过。
+- 新版分片需要 Server 和 Host 同时升级。未部署到生产，未验证真实手机和跨地域网络。
+
+### 0.6.4 历史记录（2027-01-01）
 
 - DSH **0.4.0-rc.2** 沿用 0.6.3 的双实例兼容基线；0.6.4 本轮完成生产浏览器工作区/PWA 验证和全量单元测试，未重跑本地双实例 smoke。DSH 0.3.0-rc.5 沿用 0.6.2 的结果，本轮未重跑。
 - 工作区检查：`pnpm -r check` **exit 0**；`pnpm -r test` **exit 0**。Crypto **7**、Protocol **234**、browser **1**、webrtc **62**、client-core **41**、vscode **13**、Server **67**、Plugin **492 通过 / 3 跳过**（50 个文件），合计 **917 通过 / 3 跳过**。本轮新增 Remote Web 请求头用例 3 个、状态流关闭流式回退用例 1 个、公开页面跨站导航用例 2 个、PWA 图标清单用例 1 个；`werift` 协商用例本轮通过。

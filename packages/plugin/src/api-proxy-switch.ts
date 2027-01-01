@@ -1,3 +1,4 @@
+import { isTunnelRequest } from './remote-web-context.js'
 import type { ApiProxy } from '@deepseek-ai/dsh-host-apiproxy/api'
 
 export type HarnessMode = 'local' | 'remote'
@@ -63,7 +64,7 @@ export class ApiProxySwitch {
       configurable: true,
       enumerable: true,
       writable: true,
-      value: (...args: Parameters<ApiProxy['respond']>) => this.mode === 'remote'
+      value: (...args: Parameters<ApiProxy['respond']>) => !isTunnelRequest() && this.mode === 'remote'
         ? this.requireRemote().respond(...args)
         : this.localRespond(...args),
     })
@@ -106,7 +107,7 @@ export class ApiProxySwitch {
   }
 
   private selected(domain: typeof SWITCHED_DOMAINS[number]): ApiProxy[typeof domain] {
-    if (this.mode === 'local') return this.originalDomain(domain)
+    if (isTunnelRequest() || this.mode === 'local') return this.originalDomain(domain)
     return this.requireRemote()[domain]
   }
 

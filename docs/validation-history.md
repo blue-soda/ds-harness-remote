@@ -3,7 +3,18 @@
 按日期追加的验证记录（当时的构建、测试与实机结论）。**当前基线**摘要见 [development.md](development.md) 的
 Validation Baseline 小节；这里保留过程与当时的口径，便于回溯"某个结论是哪次验证得出的"。
 
-2027-01-01 Remote 0.6.4 图标满版与版本升级（本轮）：
+### 2027-01-01 Remote 0.6.5
+
+- 本地双实例测试发现同一设备退出 Client 角色时会连带断开 Host 链路。修复后，面板切回本地不影响浏览器，轮换链接会关闭旧会话的 WebSocket 并拒绝其后续 HTTP 请求。DSH 0.3.0-rc.5、0.4.0-rc.2 双实例均通过。
+- 32 MiB 二进制消息及跨分片 UTF-8 文本通过本地 WebSocket 回环测试。5 MiB 静态文件的本机对照实验中，普通 64 KiB 读取路径调用 93 次，Remote Web 合并后调用 10 次，均返回 5,242,880 字节。该结果只比较调用次数。
+- 评审修改前：全量测试 926 通过、3 跳过。Server、插件已本地构建，未发布。
+- 评审收尾（同日）：`browser-access/redeem` 在替换 cookie 时同时删除 8 小时短会话并撤销其活动 WebSocket；`forwardBrowserMessages.stop()` 恢复因背压暂停的 socket；`RemoteWebBridge` 在 Host 插件版本变化后重新探测 `framed`。新增 Server 回归测试 3 个、插件 loopback 流式响应测试 1 个；`docs/protocol.md` 补齐 `framed`、`ws.sendBatch`、`ws.read.more`、Remote Web 限额和隧道固定约束；发布说明恢复升级命令。
+- 最终验证：`pnpm -r check` / `pnpm -r test` 均 **exit 0**：Crypto **7**、Protocol **234**、browser **1**、webrtc **62**、client-core **41**、vscode **13**、Server **76**、Plugin **496 通过 / 3 跳过**，合计 **930 通过 / 3 跳过**。Server 与插件构建、`verify-version-sync`、`verify-dsh-plugin` 通过；重新打包 `artifacts/release/blue-soda-dsh-remote-0.6.5.tgz`（SHA256 `f5257485597287095a6997941edc975ad7b4e86e99c80293c52c2aa9b652fc2a`，内含 0.6.5）。
+- 最终本地双实例 smoke（DSH 0.4.0-rc.2，强制 Relay，使用最终 Server 构建与 0.6.5 tarball）：通过。浏览器固定、轮换链接关闭旧 WebSocket 并拒绝旧 HTTP 会话、移动端 PWA 独立上下文的持久 cookie 隔离、2 MB 附件两种上传、Host DSH Web UI 与状态、删除 Host 后的连接和会话撤销均通过。
+- 最终本地双实例 smoke（DSH 0.3.0-rc.5，强制 Relay，使用最终 Server 构建与 0.6.5 tarball）：通过。覆盖面板双向连接、浏览器固定、轮换撤销、移动端 PWA、Host 管理和两种上传；该版本的 `session/searchStream` 检查按脚本版本条件跳过，不宣称验证了流式搜索。
+- DSH 0.4.0-rc.2 `--auto` smoke 重跑通过，输出显示自动选路为 Relay；首轮在浏览器工作区被 DSH 首次“开始使用”引导层挡住点击，已在 `scripts/dsh-local-smoke.mjs` 中按需关闭该引导层，复验通过。这是测试 UI 时序问题，不是 0.6.5 协议回归。
+
+2027-01-01 Remote 0.6.4 图标满版与版本升级：
 
 - 手机端透明 `any` 图标在 Android/Edge 上不再被安全区裁切，但 70% 安全区让手机图标人物比电脑端小；最终桌面与 Android 共用同一套满版透明 `icon-192.png` / `icon-512.png`（`?v=20261231-6`），manifest 不再按 `User-Agent` 分叉、不包含 maskable。手机重装 PWA 后人物大小与电脑端一致；旧的 `icon-*-safe.png` 与 `icon-maskable-512.png` 仍作为静态资源保留，用于兼容已缓存清单。
 - 插件版本从 0.6.3 提升到 0.6.4：根/插件 `package.json`、两份 `dsh-plugin.json`、`packages/plugin/src/version.ts` 全部为 0.6.4；`verify-version-sync` 与 `verify-dsh-plugin` 通过。重新构建并打包 `artifacts/release/blue-soda-dsh-remote-0.6.4.tgz`（SHA256 `dc4adb1dfd7f74b6d767212ab7f90a5e561c8fe6bcdb081f8c05fc321f736d3e`，内含 0.6.4 版本与 README）；本机 Desktop profile 已替换为 0.6.4 构建并通过 HMR 重载，生产 Host 上报 0.6.4。
