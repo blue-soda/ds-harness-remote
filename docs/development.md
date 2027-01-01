@@ -126,7 +126,8 @@ node --import tsx/esm scripts/remote-e2e.mts --against=<id|name> browse-codex   
 - `pnpm -r check`、插件包校验、`pnpm -r build` 通过；`pnpm -r test` 共 **939 通过、3 跳过**（Crypto 7、Protocol 236、browser 1、webrtc 64、client-core 41、vscode 13、Server 80、Plugin 497 / 3 跳过）。新增 Server WebRTC 信令/ICE 授权、协议 hints、werift 隐式 STUN 修复与浏览器顶部状态回归测试。
 - 0.6.6 的基线是“P2P 真正可用”：自部署 Server 默认启用 WebRTC 信令，DSH Client 与 Server 浏览器桥都按 `LAN → P2P → TURN → Relay` 协商；`connect.accepted` 携带实际 `transports` / `availableTransports`；Relay 回退不再重复建链；浏览器工作区顶部显示与 DSH Client 一致的状态。
 - DSH 0.4.0-rc.2 与 0.3.0-rc.5 的本地双实例验证覆盖自动选路和强制 Relay。自动模式下 DSH Client 与浏览器桥都实际使用 `LAN` 或 `P2P` 的 WebRTC 直连（日志打印 DSH Client 为 `LAN`、浏览器桥为 `P2P`，浏览器顶部对应显示 `P2P`）；强制 Relay 时两处均为 `Relay`。面板双向连接、浏览器选定 Host、退出远程模式、轮换链接、移动端 PWA 上下文和两种 2 MB 上传仍通过。
-- 本机没有可用的 TURN 服务，TURN 路径只验证了配置下发与权限门控，未验证经 TURN 的真实媒体转发。真实跨网络/手机 P2P、跨地域网络切换尚未回归；生产未部署本次 Server 改动。
+- 本机没有可用的 TURN 服务，TURN 路径只验证了配置下发与权限门控，未验证经 TURN 的真实媒体转发。真实跨网络/手机 P2P、跨地域网络切换尚未回归。
+- 生产验证：Host（Desktop profile）与 Server 已升级到 0.6.6；生产 Server 源码已对齐提交 `3aba25a` 并重建，Server 测试 80/80 通过。生产浏览器工作区顶部状态与详情面板已验证，统一状态栏在 1440–320 像素宽度下与左侧会话标题、右侧原生 SessionPanelToggle 均无重叠。Host 插件 HMR 重载导致现有浏览器桥掉线后，Server 按设计以 Relay 恢复，下一次新建桥接才重新尝试 P2P；生产 TURN 尚未配置。测试 web 已加载同一状态栏构建并恢复远端连接。npm 0.6.6 尚未发布，等待测试后发布。
 - 需同时升级自部署 Server 与 Host 插件才能启用 P2P。只升级 npm 插件包不会改变 Server 的桥接行为。
 
 ### 0.6.5 历史记录（2027-01-01）
