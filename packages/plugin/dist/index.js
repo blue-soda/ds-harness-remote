@@ -15681,7 +15681,7 @@ var LoopbackHost = class {
     const allowed = new Set(ports);
     for (const [id4, handle] of this.handles) if (!allowed.has(handle.port)) this.close(id4);
   }
-  async call(input2) {
+  async call(input2, onUnauthorized) {
     if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "Preview connection closed.");
     const value = loopbackRequestSchema.parse(input2);
     if (value.op === "describe") return { ports: [...this.ports] };
@@ -15698,7 +15698,7 @@ var LoopbackHost = class {
       if (this.handles.size >= this.maxConnections) throw new RpcError("RATE_LIMITED", "Too many active preview requests.");
       let openedHandle;
       try {
-        const opening = value.op === "http.open" ? this.openHttp(value) : this.openWs(value);
+        const opening = value.op === "http.open" ? this.openHttp(value, onUnauthorized) : this.openWs(value, onUnauthorized);
         openedHandle = this.handles.get(value.id);
         return await opening;
       } catch {
@@ -15948,7 +15948,7 @@ var LoopbackHost = class {
       handle.socket.terminate();
     }
   }
-  openHttp(value) {
+  openHttp(value, onUnauthorized) {
     const stream = value.stream === true;
     const body = value.body === void 0 ? void 0 : Buffer.from(value.body, "base64");
     if (stream && body !== void 0) return Promise.reject(new Error("stream open with body"));
@@ -15973,6 +15973,7 @@ var LoopbackHost = class {
           response.destroy();
           return;
         }
+        if (response.statusCode === 401) onUnauthorized?.();
         handle.response = response;
         response.on("error", () => void 0);
         if (timer !== void 0) clearTimeout(timer);
@@ -16046,7 +16047,7 @@ var LoopbackHost = class {
       }, timeoutMs);
     });
   }
-  openWs(value) {
+  openWs(value, onUnauthorized) {
     return new Promise((resolve5, reject) => {
       const scheme = this.protocol === "https:" ? "wss" : "ws";
       const socket = new WebSocket2(`${scheme}://${authorityOf(this.host, value.port)}${value.path}`, value.protocols, {
@@ -16073,6 +16074,12 @@ var LoopbackHost = class {
         touched: Date.now()
       };
       this.handles.set(value.id, handle);
+      if (onUnauthorized) socket.once("unexpected-response", (_request, response) => {
+        if (response.statusCode === 401) onUnauthorized();
+        response.destroy();
+        socket.terminate();
+        reject(new Error("upgrade rejected"));
+      });
       socket.once("open", () => resolve5({ protocol: socket.protocol }));
       socket.on("message", (data2, binary) => {
         if (handle.closed) return;
@@ -31551,6 +31558,7 @@ var DshWebRemote = class {
   loopback;
   loopbackKey;
   cookie;
+  exchange;
   target;
   disposed = false;
   optionsForTarget = (target2) => ({
@@ -31594,18 +31602,27 @@ var DshWebRemote = class {
     }
     if (value.op === "http.open" || value.op === "ws.open") {
       const target2 = this.requireTarget(value.port);
-      const cookie = await this.ensureCookie(target2);
-      const transformed = {
-        ...value,
-        headers: [...requestHeaders(
+      const open2 = async () => {
+        const session = await this.ensureCookie(target2);
+        const headers = requestHeaders(
           value.headers,
           target2,
-          cookie,
+          session.value,
           value.op === "http.open" && isCompressibleAssetPath(value.path)
-        ), [tunnelHeader, tunnelMarker]]
+        );
+        headers.push([tunnelHeader, tunnelMarker]);
+        return this.ensureLoopback(target2).call({ ...value, headers }, () => {
+          if (this.cookie === session) this.cookie = void 0;
+        });
       };
-      const result2 = await this.ensureLoopback(target2).call(transformed);
-      if (value.op === "http.open") return stripResponseCookies(result2);
+      let result2 = await open2();
+      if (value.op === "http.open") {
+        if (!value.stream && (value.method === "GET" || value.method === "HEAD") && result2.status === 401) {
+          await this.loopback?.call({ op: "close", id: value.id });
+          result2 = await open2();
+        }
+        return stripResponseCookies(result2);
+      }
       debug("ws.open", { port: target2.port, path: value.path });
       return result2;
     }
@@ -31626,6 +31643,7 @@ var DshWebRemote = class {
     this.loopback = void 0;
     this.loopbackKey = void 0;
     this.cookie = void 0;
+    this.exchange = void 0;
     this.target = void 0;
   }
   resolveTarget() {
@@ -31674,13 +31692,24 @@ var DshWebRemote = class {
   }
   async ensureCookie(target2) {
     if (this.cookie?.target.authority === target2.authority && this.cookie.target.protocol === target2.protocol) {
-      return this.cookie.value;
+      return this.cookie;
     }
+    const key = `${target2.protocol}//${target2.authority}`;
+    if (this.exchange?.key === key) return this.exchange.result;
     const token = this.launchToken(target2);
     if (token === void 0) throw new RpcError("HARNESS_UNAVAILABLE", "The DSH Web UI is not available on this Host.");
-    const cookie = await this.exchangeToken(target2, token);
-    this.cookie = { target: target2, value: cookie };
-    return cookie;
+    const result = this.exchangeToken(target2, token).then((value) => {
+      if (this.exchange?.result !== result || this.disposed) {
+        throw new RpcError("TRANSPORT_CLOSED", "Remote Web connection changed.");
+      }
+      return this.cookie = { target: target2, value };
+    });
+    this.exchange = { key, result };
+    try {
+      return await result;
+    } finally {
+      if (this.exchange?.result === result) this.exchange = void 0;
+    }
   }
   exchangeToken(target2, token) {
     return new Promise((resolve5, reject) => {

@@ -267,3 +267,34 @@ it('pauses hidden PWA polling, refreshes on return and ignores old in-flight rea
   expect(feed.getSnapshot()).toEqual({ mode: 'local' })
   feed.close()
 })
+
+it('times out stalled reads and replaces hidden PWA requests without publishing stale results', async () => {
+  vi.useFakeTimers()
+  const visibility = Object.assign(new EventTarget(), { hidden: false })
+  const requests: { signal: AbortSignal; resolve: (n: number) => void }[] = []
+  const feed = createStatusFeed<number>({
+    url: '', stream: false, visibility, pollIntervalMs: 100, pollTimeoutMs: 250,
+    readStatus: signal => new Promise(resolve => requests.push({ signal, resolve })),
+    onPollTimeout: () => -1,
+  })
+  const listener = vi.fn()
+  const stop = feed.subscribe(listener)
+  await vi.advanceTimersByTimeAsync(250)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]!.signal.aborted).toBe(true)
+  expect(feed.getSnapshot()).toBe(-1)
+  await vi.advanceTimersByTimeAsync(50)
+  visibility.hidden = true
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  expect(requests[1]!.signal.aborted).toBe(true)
+  visibility.hidden = false
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  requests[2]!.resolve(2)
+  requests[1]!.resolve(1)
+  requests[0]!.resolve(0)
+  await flush()
+  expect(feed.getSnapshot()).toBe(2)
+  expect(listener).toHaveBeenCalledTimes(2)
+  stop()
+  expect(vi.getTimerCount()).toBe(0)
+})

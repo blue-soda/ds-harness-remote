@@ -8,6 +8,8 @@
 - The Server's browser bridge now uses the same adaptive transport as a DSH Client instead of forcing Relay. Failure to load werift, negotiate WebRTC or fetch ICE configuration falls back to Relay; after an unexpected bridge close, recovery uses Relay first and P2P is retried on the next fresh connection.
 - Show connection status at the top of the browser workspace: mode (`LAN`/`P2P`/`TURN`/`Relay`/reconnecting/offline), Host, route details, WebRTC diagnostics and byte counts. The Server injects a `dsh-remote-link-status` meta and serves a read-only status endpoint, so the browser workspace follows the same status semantics as a DSH Client. The browser still reaches the Server over HTTPS/WSS; P2P applies to the Server-to-Host bridge and the DSH Client-to-Host link.
 - Unify the DSH Client and browser-workspace connection status bars in one compact, right-anchored layout. Each shows the monitor icon, Client/workspace label, Host, mode and a lock icon whose tooltip explains the encryption; the right inset reserves DSH's native session-panel / background-job controls. Narrow screens drop the label, Host, lock and finally the mode text, leaving a clickable status dot at phone widths. The full explanation remains in the details panel.
+- Limit Relay recovery to one attempt and reclaim unused browser bridges after one minute. Bound status reads and refresh on foreground resume. Both headers hide stale routes during reconnection.
+- Share DSH Web session exchanges across concurrent requests. Renew expired sessions on HTTP 401 and retry only non-streaming GET/HEAD requests once.
 - Upgrade both the self-hosted Server and the Host plugin to enable P2P. The npm package contains only the plugin.
 
 ## 0.6.5 - 2027-01-01

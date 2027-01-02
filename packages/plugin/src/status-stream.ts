@@ -21,7 +21,9 @@ export interface StatusStreamOptions<T> {
   /** Document-relative or absolute URL of the Host status event stream. */
   url: string
   /** Unary status read used by the fallback path, and by no other path. */
-  readStatus: () => Promise<T>
+  readStatus: (signal: AbortSignal) => Promise<T>
+  pollTimeoutMs?: number
+  onPollTimeout?: () => T
   /**
    * Whether the carrier can push status over an event stream. A proxied page
    * that cannot own the Host-local SSE route sets this to false and reads the
@@ -89,11 +91,17 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
     for (const listener of [...listeners]) listener(next)
   }
 
-  let generation = 0
-  let pending: number | undefined
+  let pending: AbortController | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  const cancelRead = (): void => {
+    clearTimeout(deadline)
+    const current = pending
+    pending = undefined
+    current?.abort()
+  }
   const teardown = (): void => {
-    generation++
-    options.visibility?.removeEventListener('visibilitychange', poll)
+    cancelRead()
+    options.visibility?.removeEventListener('visibilitychange', visibilityChanged)
     if (openTimer !== undefined) {
       clearTimeout(openTimer)
       openTimer = undefined
@@ -107,14 +115,26 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
   }
 
   const poll = (): void => {
-    if (options.visibility?.hidden || pending === generation) return
-    const current = generation
+    if (options.visibility?.hidden || pending) return
+    const current = new AbortController()
     pending = current
-    void options.readStatus().then(next => {
-      if (generation === current && pollTimer !== undefined) publish(next)
+    deadline = setTimeout(() => {
+      cancelRead()
+      if (options.onPollTimeout) publish(options.onPollTimeout())
+    }, options.pollTimeoutMs ?? 10_000)
+    void options.readStatus(current.signal).then(next => {
+      if (pending === current) publish(next)
     }).catch(() => undefined).finally(() => {
-      if (pending === current) pending = undefined
+      if (pending === current) {
+        clearTimeout(deadline)
+        pending = undefined
+      }
     })
+  }
+
+  const visibilityChanged = (): void => {
+    if (options.visibility?.hidden) cancelRead()
+    else poll()
   }
 
   const fallbackToPolling = (reason: StatusStreamFallback): void => {
@@ -126,7 +146,7 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
     source?.close()
     source = undefined
     options.onFallback?.(reason)
-    options.visibility?.addEventListener('visibilitychange', poll)
+    options.visibility?.addEventListener('visibilitychange', visibilityChanged)
     poll()
     pollTimer = setInterval(poll, pollIntervalMs)
   }

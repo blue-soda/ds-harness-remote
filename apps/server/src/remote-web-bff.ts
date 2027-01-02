@@ -71,7 +71,7 @@ function isUnsupportedError(error: unknown): boolean {
   return code === 'METHOD_NOT_FOUND' || code === 'FEATURE_NOT_SUPPORTED'
 }
 
-/** One per-account, per-Host Relay client that carries only DSH Web traffic. */
+/** One per-account, per-Host adaptive client that carries only DSH Web traffic. */
 class RemoteWebBridge {
   private core?: RemoteClientCore
   private connecting?: Promise<RemoteClientCore>
@@ -79,11 +79,25 @@ class RemoteWebBridge {
   private cachedPort?: number
   private cachedHostVersion?: string
   private preferRelay = false
+  private recovering = false
+  private users = 0
+  private idleTimer?: NodeJS.Timeout
   private everConnected = false
   framed = false
   private closed = false
 
   constructor(private readonly options: BridgeOptions) {}
+
+  /** Hold the bridge for a whole response or socket, including idle WebSockets. */
+  retain(onIdle: () => void): () => void {
+    clearTimeout(this.idleTimer)
+    this.users++
+    return () => {
+      if (--this.users === 0 && !this.closed) {
+        this.idleTimer = setTimeout(onIdle, 60_000).unref()
+      }
+    }
+  }
 
   async call(payload: LoopbackRequest, signal?: AbortSignal, timeoutMs = 45_000): Promise<unknown> {
     const core = await this.ensureCore(signal)
@@ -143,6 +157,7 @@ class RemoteWebBridge {
   close(): void {
     if (this.closed) return
     this.closed = true
+    clearTimeout(this.idleTimer)
     const core = this.core
     this.core = undefined
     this.transport = undefined
@@ -185,7 +200,10 @@ class RemoteWebBridge {
       identityKey: identity.publicKey,
       clientVersion: 'remote-web',
     }, 'remote-web')
-    const rtcFactory = this.options.webRtc !== undefined && !this.preferRelay
+    // Consume the Relay override once, even if that recovery attempt fails.
+    this.recovering = this.preferRelay
+    this.preferRelay = false
+    const rtcFactory = this.options.webRtc !== undefined && !this.recovering
       ? await loadWeriftFactory({}).catch(() => undefined)
       : undefined
     const useWebRtc = rtcFactory !== undefined
@@ -207,15 +225,7 @@ class RemoteWebBridge {
       { deviceId: this.options.hostDeviceId, publicKey: host.descriptor.identityKey },
     )
     const core = new RemoteClientCore(secure, 60_000)
-    core.onClose(() => {
-      if (this.core === core) {
-        this.core = undefined
-        this.transport = undefined
-        this.cachedPort = undefined
-        this.cachedHostVersion = undefined
-        if (!this.closed) this.preferRelay = true
-      }
-    })
+    core.onClose(() => this.disconnected(core))
     try {
       await core.connect()
     } catch (error) {
@@ -234,26 +244,32 @@ class RemoteWebBridge {
     return core
   }
 
-  private async reset(core: RemoteClientCore): Promise<void> {
+  private disconnected(core: RemoteClientCore): void {
     if (this.core === core) {
       this.core = undefined
       this.transport = undefined
       this.cachedPort = undefined
       this.cachedHostVersion = undefined
-      if (!this.closed) this.preferRelay = true
+      if (!this.closed) this.preferRelay = !this.recovering
     }
+  }
+
+  private async reset(core: RemoteClientCore): Promise<void> {
+    this.disconnected(core)
     await core.close().catch(() => undefined)
   }
 
   /** Read-only link status for the browser workspace header; never starts a connection. */
   async status(): Promise<Omit<RemoteBrowserLinkStatus, 'host'>> {
-    const preferred = configuredPreferredTransports(this.options.webRtc, this.preferRelay)
+    const relayOnly = this.core || this.connecting ? this.recovering : this.preferRelay
+    const preferred = configuredPreferredTransports(this.options.webRtc, relayOnly)
     if (this.closed) return { state: 'offline', mode: 'Disconnected', preferredTransports: preferred }
     const core = this.core
     const transport = this.transport
     if (core !== undefined && transport !== undefined) {
+      const details = await boundedDetails(transport)
+      if (this.core !== core) return { state: 'offline', mode: 'Disconnected', preferredTransports: preferred }
       const stats = core.getStats()
-      const details = await transport.connectionDetails().catch(() => undefined)
       const available = details === undefined
         ? undefined
         : details.negotiatedCapabilities
@@ -284,6 +300,24 @@ class RemoteWebBridge {
 
 function isTransportName(value: string): value is SelectedTransport {
   return value === 'lan' || value === 'p2p' || value === 'turn' || value === 'relay'
+}
+
+type LinkDetails = Awaited<ReturnType<AdaptiveTransport['connectionDetails']>>
+const diagnosticReads = new WeakMap<AdaptiveTransport, Promise<LinkDetails | undefined>>()
+
+/** Share one read across tabs. After timeout, serve basic stats until that read settles. */
+function boundedDetails(transport: AdaptiveTransport) {
+  const pending = diagnosticReads.get(transport)
+  if (pending) return pending
+  const snapshot = new Promise<LinkDetails | undefined>(resolve => {
+    const timer = setTimeout(() => resolve(undefined), 2_000)
+    void transport.connectionDetails().then(resolve, () => resolve(undefined)).finally(() => {
+      clearTimeout(timer)
+      diagnosticReads.delete(transport)
+    })
+  })
+  diagnosticReads.set(transport, snapshot)
+  return snapshot
 }
 
 function configuredPreferredTransports(
@@ -436,6 +470,7 @@ export class RemoteWebBff {
     }
 
     const bridge = this.bridge(account, hostDeviceId)
+    const release = bridge.retain(() => this.closeHost(account, hostDeviceId))
     const abort = new AbortController()
     response.once('close', () => { if (!response.writableEnded) abort.abort() })
     let handleId: string | undefined
@@ -515,6 +550,10 @@ export class RemoteWebBff {
         response.end()
         return
       }
+      if (head.status === 401 && isDocumentRequest(request)) {
+        this.page(response, 401, unavailableHostPage(host.name, 'authentication'))
+        return
+      }
       const contentType = headerValue(head.headers, 'content-type') ?? ''
       const html = contentType.toLowerCase().startsWith('text/html')
       if (html) {
@@ -539,10 +578,6 @@ export class RemoteWebBff {
         response.end(rendered)
         return
       }
-      if (head.status === 401 && isDocumentRequest(request)) {
-        this.page(response, 401, unavailableHostPage(host.name, 'authentication'))
-        return
-      }
       this.writeHead(response, head.status, responseHeaders(head.headers, hostDeviceId))
       await this.pipeBody(bridge, handleId!, response, abort.signal)
       handleOpen = false
@@ -561,6 +596,7 @@ export class RemoteWebBff {
         else this.fail(request, response, 502, 'The Host DSH Web request failed.', code)
       }
     } finally {
+      release()
       if (handleOpen && handleId !== undefined) {
         bridge.closeHandle(handleId)
       }
@@ -590,6 +626,7 @@ export class RemoteWebBff {
       return
     }
     const bridge = this.bridge(account, hostDeviceId)
+    socket.once('close', bridge.retain(() => this.closeHost(account, hostDeviceId)))
     const protocols = parseProtocols(request.headers['sec-websocket-protocol'])
     let handleId: string | undefined
     let framed = false

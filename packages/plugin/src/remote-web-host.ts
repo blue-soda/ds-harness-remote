@@ -70,6 +70,7 @@ export class DshWebRemote {
   private loopback?: LoopbackHost
   private loopbackKey?: string
   private cookie?: { target: Target; value: string }
+  private exchange?: { key: string; result: Promise<{ target: Target; value: string }> }
   private target?: Target
   private disposed = false
   private readonly optionsForTarget: (target: Target) => LoopbackHostOptions = target => ({
@@ -117,18 +118,27 @@ export class DshWebRemote {
     }
     if (value.op === 'http.open' || value.op === 'ws.open') {
       const target = this.requireTarget(value.port)
-      const cookie = await this.ensureCookie(target)
-      const transformed = {
-        ...value,
-        headers: [...requestHeaders(
-          value.headers,
-          target,
-          cookie,
+      const open = async () => {
+        const session = await this.ensureCookie(target)
+        const headers = requestHeaders(
+          value.headers, target, session.value,
           value.op === 'http.open' && isCompressibleAssetPath(value.path),
-        ), [tunnelHeader, tunnelMarker]] as Array<[string, string]>,
+        )
+        headers.push([tunnelHeader, tunnelMarker])
+        return this.ensureLoopback(target).call({ ...value, headers }, () => {
+          // A late 401 from a concurrent upload must not evict a newer session.
+          if (this.cookie === session) this.cookie = undefined
+        })
       }
-      const result = await this.ensureLoopback(target).call(transformed)
-      if (value.op === 'http.open') return stripResponseCookies(result)
+      let result = await open()
+      if (value.op === 'http.open') {
+        if (!value.stream && (value.method === 'GET' || value.method === 'HEAD')
+          && (result as { status?: number }).status === 401) {
+          await this.loopback?.call({ op: 'close', id: value.id })
+          result = await open()
+        }
+        return stripResponseCookies(result)
+      }
       debug('ws.open', { port: target.port, path: value.path })
       return result
     }
@@ -150,6 +160,7 @@ export class DshWebRemote {
     this.loopback = undefined
     this.loopbackKey = undefined
     this.cookie = undefined
+    this.exchange = undefined
     this.target = undefined
   }
 
@@ -203,15 +214,26 @@ export class DshWebRemote {
     return undefined
   }
 
-  private async ensureCookie(target: Target): Promise<string> {
+  private async ensureCookie(target: Target) {
     if (this.cookie?.target.authority === target.authority && this.cookie.target.protocol === target.protocol) {
-      return this.cookie.value
+      return this.cookie
     }
+    const key = `${target.protocol}//${target.authority}`
+    if (this.exchange?.key === key) return this.exchange.result
     const token = this.launchToken(target)
     if (token === undefined) throw new RpcError('HARNESS_UNAVAILABLE', 'The DSH Web UI is not available on this Host.')
-    const cookie = await this.exchangeToken(target, token)
-    this.cookie = { target, value: cookie }
-    return cookie
+    const result = this.exchangeToken(target, token).then(value => {
+      if (this.exchange?.result !== result || this.disposed) {
+        throw new RpcError('TRANSPORT_CLOSED', 'Remote Web connection changed.')
+      }
+      return this.cookie = { target, value }
+    })
+    this.exchange = { key, result }
+    try {
+      return await result
+    } finally {
+      if (this.exchange?.result === result) this.exchange = undefined
+    }
   }
 
   private exchangeToken(target: Target, token: string): Promise<string> {

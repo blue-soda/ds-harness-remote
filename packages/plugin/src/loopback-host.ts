@@ -108,7 +108,7 @@ export class LoopbackHost {
     for (const [id, handle] of this.handles) if (!allowed.has(handle.port)) this.close(id)
   }
 
-  async call(input: unknown): Promise<unknown> {
+  async call(input: unknown, onUnauthorized?: () => void): Promise<unknown> {
     if (this.closed) throw new RpcError('TRANSPORT_CLOSED', 'Preview connection closed.')
     const value = loopbackRequestSchema.parse(input)
     if (value.op === 'describe') return { ports: [...this.ports] }
@@ -120,7 +120,7 @@ export class LoopbackHost {
       if (this.handles.size >= this.maxConnections) throw new RpcError('RATE_LIMITED', 'Too many active preview requests.')
       let openedHandle: Handle | undefined
       try {
-        const opening = value.op === 'http.open' ? this.openHttp(value) : this.openWs(value)
+        const opening = value.op === 'http.open' ? this.openHttp(value, onUnauthorized) : this.openWs(value, onUnauthorized)
         openedHandle = this.handles.get(value.id)
         return await opening
       }
@@ -330,7 +330,7 @@ export class LoopbackHost {
     }
   }
 
-  private openHttp(value: Extract<LoopbackRequest, { op: 'http.open' }>): Promise<unknown> {
+  private openHttp(value: Extract<LoopbackRequest, { op: 'http.open' }>, onUnauthorized?: () => void): Promise<unknown> {
     const stream = value.stream === true
     const body = value.body === undefined ? undefined : Buffer.from(value.body, 'base64')
     if (stream && body !== undefined) return Promise.reject(new Error('stream open with body'))
@@ -345,6 +345,7 @@ export class LoopbackHost {
         agent: false, maxHeaderSize: 32 * 1024,
         ...(this.protocol === 'https:' ? { rejectUnauthorized: this.rejectUnauthorized } : {}) }, response => {
         if (this.handles.get(value.id) !== handle) { response.destroy(); return }
+        if (response.statusCode === 401) onUnauthorized?.()
         handle.response = response
         response.on('error', () => undefined)
         if (timer !== undefined) clearTimeout(timer)
@@ -410,7 +411,7 @@ export class LoopbackHost {
     })
   }
 
-  private openWs(value: Extract<LoopbackRequest, { op: 'ws.open' }>): Promise<unknown> {
+  private openWs(value: Extract<LoopbackRequest, { op: 'ws.open' }>, onUnauthorized?: () => void): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const scheme = this.protocol === 'https:' ? 'wss' : 'ws'
       const socket = new WebSocket(`${scheme}://${authorityOf(this.host, value.port)}${value.path}`, value.protocols, {
@@ -423,6 +424,12 @@ export class LoopbackHost {
         kind: 'ws', port: value.port, socket, messages: [], bytes: 0, reading: false, closed: false, touched: Date.now(),
       }
       this.handles.set(value.id, handle)
+      if (onUnauthorized) socket.once('unexpected-response', (_request, response) => {
+        if (response.statusCode === 401) onUnauthorized()
+        response.destroy()
+        socket.terminate()
+        reject(new Error('upgrade rejected'))
+      })
       socket.once('open', () => resolve({ protocol: socket.protocol }))
       socket.on('message', (data, binary) => {
         if (handle.closed) return

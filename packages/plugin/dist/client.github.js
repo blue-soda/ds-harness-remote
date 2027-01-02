@@ -1,5 +1,18 @@
 "use strict";
 (() => {
+  // src/connection-labels.ts
+  var routes = {
+    LAN: ["remoteNetworkLan", "connectionRouteLan", "connectionRouteLanDetail"],
+    P2P: ["remoteNetworkP2p", "connectionRouteP2p", "connectionRouteP2pDetail"],
+    TURN: ["remoteNetworkTurn", "connectionRouteTurn", "connectionRouteTurnDetail"],
+    Relay: ["remoteNetworkRelay", "connectionRouteRelay", "connectionRouteRelayDetail"]
+  };
+  function connectionLabelKeys(mode, state) {
+    if (state === "connected" && Object.hasOwn(routes, mode)) return routes[mode];
+    let label = state === "connecting" || state === "reconnecting" ? state : "remoteNetworkOffline";
+    return [label, label, "notProvided"];
+  }
+
   // src/remote-file-content-provider.ts
   function shouldUseRemoteFileViewer(status) {
     return status.mode === "remote" && status.remoteFeatures?.fileViewer === !0;
@@ -88,19 +101,27 @@
     let listeners = /* @__PURE__ */ new Set(), pollIntervalMs = options.pollIntervalMs ?? 1500, openTimeoutMs = options.openTimeoutMs ?? 4e3, stream = options.stream ?? !0, createSource = options.createSource ?? ((url) => new EventSource(url)), status, source, openTimer, pollTimer, publish = (next) => {
       status = next;
       for (let listener of [...listeners]) listener(next);
-    }, generation = 0, pending, teardown = () => {
-      generation++, options.visibility?.removeEventListener("visibilitychange", poll), openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), pollTimer !== void 0 && (clearInterval(pollTimer), pollTimer = void 0), source?.close(), source = void 0;
+    }, pending, deadline, cancelRead = () => {
+      clearTimeout(deadline);
+      let current = pending;
+      pending = void 0, current?.abort();
+    }, teardown = () => {
+      cancelRead(), options.visibility?.removeEventListener("visibilitychange", visibilityChanged), openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), pollTimer !== void 0 && (clearInterval(pollTimer), pollTimer = void 0), source?.close(), source = void 0;
     }, poll = () => {
-      if (options.visibility?.hidden || pending === generation) return;
-      let current = generation;
-      pending = current, options.readStatus().then((next) => {
-        generation === current && pollTimer !== void 0 && publish(next);
+      if (options.visibility?.hidden || pending) return;
+      let current = new AbortController();
+      pending = current, deadline = setTimeout(() => {
+        cancelRead(), options.onPollTimeout && publish(options.onPollTimeout());
+      }, options.pollTimeoutMs ?? 1e4), options.readStatus(current.signal).then((next) => {
+        pending === current && publish(next);
       }).catch(() => {
       }).finally(() => {
-        pending === current && (pending = void 0);
+        pending === current && (clearTimeout(deadline), pending = void 0);
       });
+    }, visibilityChanged = () => {
+      options.visibility?.hidden ? cancelRead() : poll();
     }, fallbackToPolling = (reason) => {
-      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), options.visibility?.addEventListener("visibilitychange", poll), poll(), pollTimer = setInterval(poll, pollIntervalMs));
+      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), options.visibility?.addEventListener("visibilitychange", visibilityChanged), poll(), pollTimer = setInterval(poll, pollIntervalMs));
     }, openStream = () => {
       if (!stream) {
         fallbackToPolling("unsupported");
@@ -172,9 +193,11 @@
       stream: !1,
       visibility: document,
       pollIntervalMs: 4e3,
-      readStatus: async () => {
+      onPollTimeout: () => offlineBrowserLinkStatus(context),
+      readStatus: async (signal) => {
         try {
           let response = await fetch(url, {
+            signal,
             headers: { accept: "application/json" },
             credentials: "same-origin",
             cache: "no-store"
@@ -834,6 +857,10 @@
   }
   function transportLabel(value, t) {
     return t(value === "lan" ? "remoteNetworkLan" : value === "p2p" ? "remoteNetworkP2p" : value === "turn" ? "remoteNetworkTurn" : "remoteNetworkRelay");
+  }
+  function connectionLabels(mode, state, t) {
+    let [network, via, detail] = connectionLabelKeys(mode, state);
+    return { networkLabel: t(network), routeVia: t(via), routeViaDetail: t(detail) };
   }
   function transportDiagnosticLabel(value) {
     return value === "lan" ? "LAN" : value === "p2p" ? "P2P" : value === "turn" ? "TURN" : "Relay";
@@ -2648,7 +2675,11 @@
           };
           return document.addEventListener("keydown", closeOnEscape), () => document.removeEventListener("keydown", closeOnEscape);
         }, [routeOpen]), status?.mode !== "remote" && status?.reconnecting === void 0) return null;
-        let transport = status.network?.webRtc?.mode ?? status.transport ?? "Disconnected", networkLabel = t(transport === "P2P" ? "remoteNetworkP2p" : transport === "TURN" ? "remoteNetworkTurn" : transport === "Relay" ? "remoteNetworkRelay" : transport === "LAN" ? "remoteNetworkLan" : "remoteNetworkOffline"), networkOnline = status.connected === !0 && transport !== "Disconnected", reconnecting = status.reconnecting !== void 0, routeVia = t(transport === "P2P" ? "connectionRouteP2p" : transport === "TURN" ? "connectionRouteTurn" : transport === "Relay" ? "connectionRouteRelay" : "connectionRouteLan"), routeViaDetail = t(transport === "P2P" ? "connectionRouteP2pDetail" : transport === "TURN" ? "connectionRouteTurnDetail" : transport === "Relay" ? "connectionRouteRelayDetail" : "connectionRouteLanDetail"), network = status.network, webRtc = network?.webRtc, controlStateLabel = network?.controlChannelState === "connecting" ? t("controlStateConnecting") : network?.controlChannelState === "open" ? t("controlStateOpen") : network?.controlChannelState === "closing" ? t("controlStateClosing") : t("controlStateClosed"), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label, value, mono = !1) => React.createElement(
+        let transport = status.network?.webRtc?.mode ?? status.transport ?? "Disconnected", networkOnline = status.connected === !0 && transport !== "Disconnected", reconnecting = status.reconnecting !== void 0, { networkLabel, routeVia, routeViaDetail } = connectionLabels(
+          transport,
+          reconnecting ? "reconnecting" : networkOnline ? "connected" : "offline",
+          t
+        ), network = status.network, webRtc = network?.webRtc, controlStateLabel = network?.controlChannelState === "connecting" ? t("controlStateConnecting") : network?.controlChannelState === "open" ? t("controlStateOpen") : network?.controlChannelState === "closing" ? t("controlStateClosing") : t("controlStateClosed"), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label, value, mono = !1) => React.createElement(
           "div",
           null,
           React.createElement("dt", null, label),
@@ -2811,7 +2842,7 @@
           };
           return document.addEventListener("keydown", closeOnEscape), () => document.removeEventListener("keydown", closeOnEscape);
         }, [routeOpen]), status === void 0) return null;
-        let transport = status.mode, networkOnline = status.state === "connected" && transport !== "Disconnected", reconnecting = status.state === "connecting" || status.state === "reconnecting", networkLabel = t(transport === "P2P" ? "remoteNetworkP2p" : transport === "TURN" ? "remoteNetworkTurn" : transport === "Relay" ? "remoteNetworkRelay" : transport === "LAN" ? "remoteNetworkLan" : "remoteNetworkOffline"), routeVia = t(transport === "P2P" ? "connectionRouteP2p" : transport === "TURN" ? "connectionRouteTurn" : transport === "Relay" ? "connectionRouteRelay" : "connectionRouteLan"), routeViaDetail = t(transport === "P2P" ? "connectionRouteP2pDetail" : transport === "TURN" ? "connectionRouteTurnDetail" : transport === "Relay" ? "connectionRouteRelayDetail" : "connectionRouteLanDetail"), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label, value, mono = !1) => React.createElement(
+        let transport = status.mode, networkOnline = status.state === "connected" && transport !== "Disconnected", reconnecting = status.state === "connecting" || status.state === "reconnecting", { networkLabel, routeVia, routeViaDetail } = connectionLabels(transport, status.state, t), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label, value, mono = !1) => React.createElement(
           "div",
           null,
           React.createElement("dt", null, label),
@@ -2854,7 +2885,7 @@
               React.createElement(
                 "span",
                 { className: "dshRemoteNetworkLabel" },
-                reconnecting ? t(status.state === "connecting" ? "connecting" : "reconnecting") : networkLabel
+                networkLabel
               )
             ),
             networkOnline ? React.createElement(RemoteHeaderEncryptedIcon, { label: t("browserLinkShortEncrypted") }) : null

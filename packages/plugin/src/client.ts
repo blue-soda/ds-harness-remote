@@ -1,3 +1,4 @@
+import { connectionLabelKeys } from './connection-labels.js'
 import {
   REMOTE_FILE_SAVE_AS_MAX_BYTES,
   createRemoteFileContentProvider,
@@ -215,9 +216,11 @@ function createBrowserLinkFeed(
     stream: false,
     visibility: document,
     pollIntervalMs: 4_000,
-    readStatus: async () => {
+    onPollTimeout: () => offlineBrowserLinkStatus(context),
+    readStatus: async signal => {
       try {
         const response = await fetch(url, {
+          signal,
           headers: { accept: 'application/json' },
           credentials: 'same-origin',
           cache: 'no-store',
@@ -1051,6 +1054,11 @@ function transportLabel(value: RemoteTransportPreference, t: Translate): string 
   if (value === 'p2p') return t('remoteNetworkP2p')
   if (value === 'turn') return t('remoteNetworkTurn')
   return t('remoteNetworkRelay')
+}
+
+function connectionLabels(mode: string, state: RemoteBrowserLinkStatus['state'], t: Translate) {
+  const [network, via, detail] = connectionLabelKeys(mode, state)
+  return { networkLabel: t(network), routeVia: t(via), routeViaDetail: t(detail) }
 }
 
 function transportDiagnosticLabel(value: RemoteTransportPreference): string {
@@ -3351,31 +3359,11 @@ function CodexConnectionDetails(props: {
       // cancels the reconnect, so it stays for as long as one is running.
       if (status?.mode !== 'remote' && status?.reconnecting === undefined) return null
       const transport = status.network?.webRtc?.mode ?? status.transport ?? 'Disconnected'
-      const networkLabel = transport === 'P2P'
-        ? t('remoteNetworkP2p')
-        : transport === 'TURN'
-          ? t('remoteNetworkTurn')
-          : transport === 'Relay'
-            ? t('remoteNetworkRelay')
-            : transport === 'LAN'
-              ? t('remoteNetworkLan')
-              : t('remoteNetworkOffline')
       const networkOnline = status.connected === true && transport !== 'Disconnected'
       const reconnecting = status.reconnecting !== undefined
-      const routeVia = transport === 'P2P'
-        ? t('connectionRouteP2p')
-        : transport === 'TURN'
-          ? t('connectionRouteTurn')
-          : transport === 'Relay'
-            ? t('connectionRouteRelay')
-            : t('connectionRouteLan')
-      const routeViaDetail = transport === 'P2P'
-        ? t('connectionRouteP2pDetail')
-        : transport === 'TURN'
-          ? t('connectionRouteTurnDetail')
-          : transport === 'Relay'
-            ? t('connectionRouteRelayDetail')
-            : t('connectionRouteLanDetail')
+      const { networkLabel, routeVia, routeViaDetail } = connectionLabels(
+        transport, reconnecting ? 'reconnecting' : networkOnline ? 'connected' : 'offline', t,
+      )
       const network = status.network
       const webRtc = network?.webRtc
       const controlStateLabel = network?.controlChannelState === 'connecting'
@@ -3529,29 +3517,7 @@ function CodexConnectionDetails(props: {
       const transport = status.mode
       const networkOnline = status.state === 'connected' && transport !== 'Disconnected'
       const reconnecting = status.state === 'connecting' || status.state === 'reconnecting'
-      const networkLabel = transport === 'P2P'
-        ? t('remoteNetworkP2p')
-        : transport === 'TURN'
-          ? t('remoteNetworkTurn')
-          : transport === 'Relay'
-            ? t('remoteNetworkRelay')
-            : transport === 'LAN'
-              ? t('remoteNetworkLan')
-              : t('remoteNetworkOffline')
-      const routeVia = transport === 'P2P'
-        ? t('connectionRouteP2p')
-        : transport === 'TURN'
-          ? t('connectionRouteTurn')
-          : transport === 'Relay'
-            ? t('connectionRouteRelay')
-            : t('connectionRouteLan')
-      const routeViaDetail = transport === 'P2P'
-        ? t('connectionRouteP2pDetail')
-        : transport === 'TURN'
-          ? t('connectionRouteTurnDetail')
-          : transport === 'Relay'
-            ? t('connectionRouteRelayDetail')
-            : t('connectionRouteLanDetail')
+      const { networkLabel, routeVia, routeViaDetail } = connectionLabels(transport, status.state, t)
       const detailValue = (value: string | number | undefined): string => value === undefined || value === ''
         ? t('notProvided')
         : String(value)
@@ -3604,9 +3570,7 @@ function CodexConnectionDetails(props: {
       onClick: () => setRouteOpen(value => !value),
       }, React.createElement('i', { 'aria-hidden': true }),
       React.createElement('span', { className: 'dshRemoteNetworkLabel' },
-        reconnecting
-          ? t(status.state === 'connecting' ? 'connecting' : 'reconnecting')
-          : networkLabel)),
+        networkLabel)),
       networkOnline
         ? React.createElement(RemoteHeaderEncryptedIcon, { label: t('browserLinkShortEncrypted') })
         : null),
