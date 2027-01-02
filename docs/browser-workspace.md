@@ -82,7 +82,8 @@ Server 为每个 `(账号, Host)` 维护一个隐藏的 `Remote Web` 客户端�
 
 - 浏览器工作区顶部显示与 DSH Client 相同的连接状态：`LAN`、`P2P`、`TURN`、`Relay`，以及连接中/重连中/离线。点击状态按钮可查看当前设备、线路、Host、连接编号、建立时间、控制通道状态、WebRTC candidate 与字节计数。状态栏位于顶部右侧，与 DSH Client 共用同一套布局，并为 DSH 原生“后台任务”等右侧控件预留空间；只保留图标、标签、Host、模式和锁图标，锁图标的悬停/无障碍提示为“Server ↔ Host 加密”，完整说明在展开面板中。窄屏下依次隐藏前缀、Host、锁图标和模式文字，最窄时保留可点击的状态点。浏览器到 Server 是 HTTPS，Server 到 Host 才是端到端加密。
 - 浏览器插件读取 `dsh-remote-link-status` meta 指向的 `GET /app/remote/<hostId>/__dsh_remote_link__`，每 4 秒轮询（页面隐藏时暂停，恢复可见后立即刷新），只读、不启动连接。端点返回 Server 到 Host 桥接链路的状态，不包含浏览器到 Server 的 HTTPS 细节。
-- Server 桥使用 `AdaptiveTransport` 与 werift 加载 P2P；建链失败、Host 未声明 WebRTC、ICE/TURN 配置不可用或运行时加载失败时，本次连接直接使用 Relay。链路意外关闭后，桥在恢复窗口内固定使用 Relay 重新建立 Noise 通道，工作区顶部显示重连状态，恢复后再重新建立原生 stream；P2P 会在下一次完整新建连接时重新尝试。
+- Server 桥使用 `AdaptiveTransport` 与 werift 加载 P2P；建链失败、Host 未声明 WebRTC、ICE/TURN 配置不可用或运行时加载失败时，本次连接直接使用 Relay。链路意外关闭后，桥先做一次 Relay 恢复；该恢复连接再断开或失败后，后续连接重新尝试自适应路径。桥在没有任何 HTTP 请求或 WebSocket 后空闲一分钟会被回收，下一次请求重新建链。工作区顶部显示重连状态，恢复后再重新建立原生 stream。
+- 链路状态的 WebRTC 诊断读取最多等待 2 秒，超时先用基础统计；状态轮询超时后继续下一次轮询，页面回到前台时立即刷新。Host 插件在并发请求间共享一次 DSH Web 会话交换；遇到 401 时只对非流式 GET/HEAD 自动续期并重试一次，上传与写请求不会重放。
 - 浏览器本身仍通过 HTTPS/WSS 连接 Server，不直接与 Host 建立 WebRTC。因此这里的 P2P 指的是 Server 到 Host 的桥接链路；DSH Client 的 P2P 则是 Client 到 Host 的链路。
 - 要启用浏览器桥的 P2P，必须同时更新自部署 Server 与 Host 插件；只升级 npm 插件包不能改变 Server 的桥接配置。
 

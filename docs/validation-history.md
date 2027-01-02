@@ -8,13 +8,15 @@ Validation Baseline 小节；这里保留过程与当时的口径，便于回溯
 - 自部署 Server 默认启用 WebRTC signaling。`connect.request` 计算 Client 请求、Server 支持与 Host capability 的交集；`connect.accepted` 注入 `transports` / `availableTransports`；只走 Relay 的连接不转发 SDP/ICE；新增 `GET /api/v1/turn/credentials`，只有该连接的 Client 与 Host 可获取，且只在协商到 TURN 时下发 TURN 凭据。
 - DSH Client 跳过 Host 不支持或本次未请求的路径；direct 失败后仅在协商到 TURN 时再试 TURN；已经回退到 Relay 后不再拆除重建。Server 浏览器桥改为加载 werift 并按 `LAN → P2P → TURN → Relay` 尝试；链路意外关闭后的恢复固定使用 Relay。被代理 DSH 页面注入 `dsh-remote-link-status`，浏览器工作区顶部显示与 DSH Client 一致的模式与重连状态。
 - 排查测试时发现 werift 0.24.4 在未配置 STUN 时仍会隐式查询 `stun.l.google.com`；本机多网卡环境下每个 ICE 传输会等待 5 秒 STUN 超时，令 8 秒协商窗口边缘失败。共享 werift 工厂现在在没有 STUN 配置时清除这个隐式 server，只收集 host candidate；回归测试覆盖空列表、仅 TURN 与显式 STUN 三种情况。修复后本机 DataChannel 连接从约 6 秒降到约 0.6 秒，连续多帧测试约 0.4 秒。
-- `pnpm -r check`、`pnpm -r build`、插件包校验通过；`pnpm -r test` **939 通过、3 跳过**（Crypto 7、Protocol 236、browser 1、webrtc 64、client-core 41、vscode 13、Server 80、Plugin 497 / 3 跳过）。新增协议 hints、Server signaling/ICE 权限、浏览器状态、werift 隐式 STUN 回归用例。
-- 最终打包 `artifacts/release/blue-soda-dsh-remote-0.6.6.tgz`（统一状态栏修复后的 SHA256 `7041539aa176c0288f1596dc276716c15bfedfe3cf58a4f919bc704cc85b0a7e`，内含 0.6.6）。DSH Client 与浏览器工作区的连接状态栏统一为顶部右侧精简布局，为 DSH 原生“后台任务”等控件预留空间；状态栏保留图标、标签、Host、模式和锁图标，窄屏逐级收缩到可点击状态点。
+- `pnpm -r check`、`pnpm -r build`、插件包校验通过；`pnpm -r test` **945 通过、3 跳过**（Crypto 7、Protocol 236、browser 1、webrtc 64、client-core 41、vscode 13、Server 83、Plugin 500 / 3 跳过）。新增协议 hints、Server signaling/ICE 权限、浏览器状态、werift 隐式 STUN、桥恢复、DSH Web 会话续期、状态超时与共享标签回归用例。
+- 最终打包 `artifacts/release/blue-soda-dsh-remote-0.6.6.tgz`（统一状态栏与后续桥恢复修复后的 SHA256 `d5cbead82f7b174ea46a2906400530216cc6316d1bd0479221a71571db8e6cd7`，内含 0.6.6）。DSH Client 与浏览器工作区的连接状态栏统一为顶部右侧精简布局，为 DSH 原生“后台任务”等控件预留空间；状态栏保留图标、标签、Host、模式和锁图标，窄屏逐级收缩到可点击状态点。
 - UI 修复前的本地双实例 smoke（DSH 0.4.0-rc.2）：强制 Relay 与 `--auto` 均通过。强制 Relay 时 DSH Client 与浏览器桥都显示 `Relay`；自动模式 DSH Client 为 `LAN`、浏览器桥为 `P2P`，浏览器顶部 `data-connection-mode` 为 `P2P`。面板双向连接、浏览器固定、轮换链接关闭旧 WebSocket、PWA 独立上下文、2 MB 两种上传、Host DSH Web UI 与删除 Host 撤销均通过。
 - UI 修复前的本地双实例 smoke（DSH 0.3.0-rc.5）：强制 Relay 与 `--auto` 均通过，模式断言与 0.4.0-rc.2 一致；`session/searchStream` 按版本条件跳过。
 - UI 修复只涉及连接状态栏布局；修复后的构建通过插件 check/build，并在生产浏览器工作区的 1440–320 像素宽度下验证状态栏内容与左侧会话标题、右侧原生 SessionPanelToggle 均无重叠，锁图标和详情面板正常。DSH Client 与浏览器工作区共用同一套头部结构与媒体查询，浏览器工作区完成了自动化几何断言。没有重新运行四组本地 smoke。
+- 后续修复（2027-01-02）：浏览器桥的 Relay 恢复只尝试一次，下一次连接重新尝试自适应路径；桥在没有任何 HTTP 请求或 WebSocket 后空闲一分钟会被回收。链路状态诊断读取共享并限制 2 秒，超时先返回基础统计；状态轮询支持超时与前台恢复。Host 插件在并发请求间共享 DSH Web 会话交换，HTTP 401 时只对非流式 GET/HEAD 自动续期并重试一次，不重放上传或写请求。DSH Client 与浏览器工作区在重连时隐藏过期线路。
 - 本机没有可用的 TURN 服务，TURN 转发路径只验证了配置门控，未验证经 TURN 的真实连接；未验证跨地域 P2P、真实手机或真实网络切换。启用 P2P 需同时更新 Server 与 Host 插件。
 - 生产部署（2027-01-02）：生产 Server 源码已与提交 `3aba25a` 对齐（根版本 0.6.6），重新构建并重启；Server 测试 80/80 通过。Host 插件通过 `plugin_manager` 更新到包含统一状态栏的 0.6.6 构建；生产浏览器工作区顶部状态与详情面板验证通过。Host 插件 HMR 使现有浏览器桥掉线后，Server 按设计以 Relay 恢复；下一次新建桥接才会再次尝试 P2P。测试 web profile 已更新到同一构建并重启，远端连接自动恢复。npm 0.6.6 仍未发布。
+- 生产更新（2027-01-02，后续）：Server 源码已同步到最新提交 `6a987ea` 并重新构建、重启，Server 测试 83/83 通过；Host 插件更新到包含桥恢复与会话续期修复的 0.6.6 构建；生产浏览器工作区页面、状态栏和详情面板复验通过。测试 web 使用同一构建重启，远端连接自动恢复为 LAN。npm 0.6.6 仍未发布。
 
 ### 2027-01-01 Remote 0.6.5
 
